@@ -2,6 +2,7 @@
 
 namespace App\Livewire\List;
 
+use App\Events\ListItemMutated;
 use App\Models\Item;
 use App\Models\User;
 use Illuminate\Container\Attributes\CurrentUser;
@@ -50,6 +51,16 @@ class Index extends Component
                 }
                 return $product;
             });
+
+            event(new ListItemMutated(
+                id: $item->id,
+                product: $item->product,
+                quantity: $item->quantity,
+                finish: (bool) $item->finish,
+                action: 'updated',
+                userId: auth()->user()->id,
+            ));
+
             $this->reset('item', 'itemId');
             $this->quantity = 1;
             return;
@@ -59,7 +70,9 @@ class Index extends Component
             ->whereUserId(auth()->user()->id)
             ->first();
 
-        if (empty($item)) {
+        $isNew = empty($item);
+
+        if ($isNew) {
             Item::create([
                     'product' => mb_strtoupper($this->item),
                     'quantity' => $this->quantity,
@@ -98,6 +111,15 @@ class Index extends Component
             });
         }
 
+        event(new ListItemMutated(
+            id: $item->id,
+            product: $item->product,
+            quantity: $item->quantity,
+            finish: (bool) $item->finish,
+            action: $isNew ? 'created' : 'updated',
+            userId: auth()->user()->id,
+        ));
+
         $this->reset('item');
         $this->quantity = 1;
     }
@@ -114,6 +136,15 @@ class Index extends Component
             }
             return $product;
         });
+
+        event(new ListItemMutated(
+            id: $item->id,
+            product: $item->product,
+            quantity: $item->quantity,
+            finish: (bool) $item->finish,
+            action: 'toggled',
+            userId: auth()->user()->id,
+        ));
     }
 
     public function confirmDelete(Item $item): void
@@ -128,6 +159,15 @@ class Index extends Component
     {
         $item->delete();
         $this->items = $this->items->filter(fn ($product) => $product['id'] !== $item->id);
+
+        event(new ListItemMutated(
+            id: $item->id,
+            product: $item->product,
+            quantity: $item->quantity,
+            finish: (bool) $item->finish,
+            action: 'deleted',
+            userId: auth()->user()->id,
+        ));
     }
 
     public function edit(Item $item): void

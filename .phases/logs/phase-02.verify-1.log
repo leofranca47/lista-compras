@@ -1,0 +1,475 @@
+[0m
+> plan · deepseek/deepseek-v4.1-flash-1214
+[0m$ [0mcat app/Livewire/List/Index.php; echo "-----TRASH-----"; cat app/Livewire/List/Trash.php
+<?php
+
+namespace App\Livewire\List;
+
+use App\Events\ListItemMutated;
+use App\Models\Item;
+use App\Models\User;
+use Illuminate\Container\Attributes\CurrentUser;
+use Illuminate\Support\Collection;
+use Livewire\Attributes\On;
+use Livewire\Component;
+use TallStackUi\Traits\Interactions;
+
+class Index extends Component
+{
+    use Interactions;
+
+    public string $item;
+    public Collection $items;
+    public int $quantity = 1;
+    public User $user;
+    public ?int $itemId = null;
+
+    public function mount(#[CurrentUser]User $user): void
+    {
+        $this->user = $user;
+        $this->fillItensByUser($user);
+    }
+
+    public function render()
+    {
+        return view('livewire.list.index');
+    }
+
+    public function save(): void
+    {
+        $this->validate();
+
+        if ($this->itemId !== null) {
+            $item = Item::find($this->itemId);
+            $item->update([
+                'product' => mb_strtoupper($this->item),
+                'quantity' => $this->quantity,
+                'finish' => false,
+            ]);
+            $this->items = $this->items->map(function ($product) use ($item) {
+                if ($product['id'] === $item->id) {
+                    $product['quantity'] = $item->quantity;
+                    $product['item'] = sprintf('%s - %s', $item->product, $product['quantity']);
+                    $product['finish'] = false;
+                }
+                return $product;
+            });
+
+            event(new ListItemMutated(
+                id: $item->id,
+                product: $item->product,
+                quantity: $item->quantity,
+                finish: (bool) $item->finish,
+                action: 'updated',
+                userId: auth()->user()->id,
+            ));
+
+            $this->reset('item', 'itemId');
+            $this->quantity = 1;
+            return;
+        }
+
+        $item = Item::whereProduct(mb_strtoupper($this->item))
+            ->whereUserId(auth()->user()->id)
+            ->first();
+
+        $isNew = empty($item);
+
+        if ($isNew) {
+            Item::create([
+                    'product' => mb_strtoupper($this->item),
+                    'quantity' => $this->quantity,
+                    'user_id' => $this->user->id,
+            ]);
+        } else {
+            $item->update([
+                'quantity' => $item->quantity + $this->quantity
+            ]);
+        }
+
+        $item = Item::whereProduct(mb_strtoupper($this->item))
+            ->whereUserId(auth()->user()->id)
+            ->first();
+
+        $existsItem = array_filter($this->items->toArray(), function ($product) use ($item) {
+            if ($product['id'] === $item->id) {
+                return $product;
+            }
+        });
+        if (empty($existsItem)) {
+            $this->items->push($this->setItem(
+                $item->id,
+                $item->product,
+                $item->quantity,
+                (bool) $item->finish
+            ));
+        } else {
+            $this->items = $this->items->map(function ($product) use ($item) {
+                if ($product['id'] === $item->id) {
+                    $product['quantity'] = $item->quantity;
+                    $product['item'] = sprintf('%s - %s', $item->product, $product['quantity']);
+                    $product['finish'] = false;
+                }
+                return $product;
+            });
+        }
+
+        event(new ListItemMutated(
+            id: $item->id,
+            product: $item->product,
+            quantity: $item->quantity,
+            finish: (bool) $item->finish,
+            action: $isNew ? 'created' : 'updated',
+            userId: auth()->user()->id,
+        ));
+
+        $this->reset('item');
+        $this->quantity = 1;
+    }
+
+    public function toggle(Item $item): void
+    {
+        $item->update([
+            'finish' => !$item->finish,
+        ]);
+
+        $this->items = $this->items->map(function ($product) use ($item) {
+            if ($product['id'] === $item->id) {
+                $product['finish'] = !$product['finish'];
+            }
+            return $product;
+        });
+
+        event(new ListItemMutated(
+            id: $item->id,
+            product: $item->product,
+            quantity: $item->quantity,
+            finish: (bool) $item->finish,
+            action: 'toggled',
+            userId: auth()->user()->id,
+        ));
+    }
+
+    public function confirmDelete(Item $item): void
+    {
+        $this->dialog()
+            ->question('Aviso!', sprintf('Tem certeza que deseja excluir %s?', $item->product))
+            ->confirm('OK', 'delete', $item->id)
+            ->cancel('Cancelar')
+            ->send();
+    }
+    public function delete(Item $item): void
+    {
+        $item->delete();
+        $this->items = $this->items->filter(fn ($product) => $product['id'] !== $item->id);
+
+        event(new ListItemMutated(
+            id: $item->id,
+            product: $item->product,
+            quantity: $item->quantity,
+            finish: (bool) $item->finish,
+            action: 'deleted',
+            userId: auth()->user()->id,
+        ));
+    }
+
+    public function edit(Item $item): void
+    {
+        $this->item = $item->product;
+        $this->quantity = $item->quantity;
+        $this->itemId = $item->id;
+    }
+
+    #[On('CLEAR::ALL')]
+    public function clearAll()
+    {
+        $this->resetExcept('user');
+        $this->items = collect();
+    }
+
+    #[On('CLEAR::SELECTED')]
+    public function clearSelected()
+    {
+        $this->items = $this->items->filter(fn ($product) => !$product['finish']);
+    }
+
+    protected function rules(): array
+    {
+        return [
+            'item' => 'required|string',
+            'quantity' => 'required|integer|min:1'
+        ];
+    }
+
+    protected function messages(): array
+    {
+        return [
+            'item.required' => 'O campo Descrição é obrigatório!',
+            'quantity.required' => 'O campo Quantidade é obrigatório!',
+            'quantity.min' => 'A quantidade minima é 1!',
+        ];
+    }
+
+    private function fillItensByUser(User $user): void
+    {
+        $items = Item::whereUserId($user->id)->get();
+
+        if ($items->isEmpty()) {
+            $this->items = collect();
+            return;
+        }
+
+        $this->items = $items->map(fn ($item) => $this->setItem(
+            $item->id,
+            $item->product,
+            $item->quantity,
+            $item->finish
+        ));
+    }
+
+    private function setItem(int $id, string $item, int $quantity, bool $finish): array
+    {
+        return [
+            'id' => $id,
+            'item' => sprintf('%s - %s', $item, $quantity),
+            'quantity' => $quantity,
+            'finish' => $finish,
+        ];
+    }
+}
+-----TRASH-----
+<?php
+
+namespace App\Livewire\List;
+
+use App\Events\ListItemMutated;
+use App\Models\Item;
+use Livewire\Component;
+use TallStackUi\Traits\Interactions;
+
+class Trash extends Component
+{
+    use Interactions;
+    public function render()
+    {
+        return view('livewire.list.trash');
+    }
+
+    public function confirmClearAll(): void
+    {
+        $this->dialog()
+            ->question('Aviso!', 'Tem certeza que deseja limpar a lista?')
+            ->confirm('OK', 'clearAll')
+            ->cancel('Cancelar')
+            ->send();
+    }
+
+    public function clearAll(): void
+    {
+        Item::whereUserId(auth()->user()->id)->get()->each(function ($item) {
+            $item->delete();
+
+            event(new ListItemMutated(
+                id: $item->id,
+                product: $item->product,
+                quantity: $item->quantity,
+                finish: (bool) $item->finish,
+                action: 'cleared',
+                userId: auth()->user()->id,
+            ));
+        });
+        $this->dispatch('CLEAR::ALL');
+    }
+
+    public function confirmClearSelected(): void
+    {
+        $this->dialog()
+            ->question('Aviso!', 'Tem certeza que deseja limpar os itens selecionados da lista?')
+            ->confirm('OK', 'clearSelected')
+            ->cancel('Cancelar')
+            ->send();
+    }
+
+    public function clearSelected(): void
+    {
+        Item::whereUserId(auth()->user()->id)
+            ->where('finish', true)
+            ->get()
+            ->each(function ($item) {
+                $item->delete();
+
+                event(new ListItemMutated(
+                    id: $item->id,
+                    product: $item->product,
+                    quantity: $item->quantity,
+                    finish: (bool) $item->finish,
+                    action: 'cleared',
+                    userId: auth()->user()->id,
+                ));
+            });
+        $this->dispatch('CLEAR::SELECTED');
+    }
+}
+[0m$ [0mcat package.json; echo "-----BOOTSTRAP-----"; cat resources/js/bootstrap.js; echo "-----APPJS-----"; cat resources/js/app.js 2>/dev/null; echo "-----ENV-----"; grep -i reverb .env.example 2>/dev/null
+{
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "build": "vite build",
+        "dev": "vite"
+    },
+    "dependencies": {
+        "@tailwindcss/forms": "^0.5.10",
+        "@tailwindcss/vite": "^4.0.7",
+        "autoprefixer": "^10.4.20",
+        "axios": "^1.7.4",
+        "concurrently": "^9.0.1",
+        "laravel-echo": "^2.6.3",
+        "laravel-vite-plugin": "^1.0",
+        "pusher-js": "^8.6.0",
+        "tailwindcss": "^4.0.7",
+        "vite": "^6.2"
+    },
+    "optionalDependencies": {
+        "@rollup/rollup-linux-x64-gnu": "4.9.5",
+        "@tailwindcss/oxide-linux-x64-gnu": "^4.0.1",
+        "lightningcss-linux-x64-gnu": "^1.29.1"
+    }
+}
+-----BOOTSTRAP-----
+import axios from 'axios';
+import Echo from 'laravel-echo';
+import Pusher from 'pusher-js';
+
+window.axios = axios;
+
+window.axios.defaults.headers.common['X-Requested-With'] = 'XMLHttpRequest';
+
+window.Pusher = Pusher;
+
+window.Echo = new Echo({
+    broadcaster: 'reverb',
+    key: import.meta.env.VITE_REVERB_APP_KEY,
+    wsHost: import.meta.env.VITE_REVERB_HOST,
+    wsPort: import.meta.env.VITE_REVERB_PORT ?? 80,
+    wssPort: import.meta.env.VITE_REVERB_PORT ?? 443,
+    forceTLS: (import.meta.env.VITE_REVERB_SCHEME ?? 'https') === 'https',
+    enabledTransports: ['ws', 'wss'],
+});
+-----APPJS-----
+import './bootstrap';
+-----ENV-----
+BROADCAST_CONNECTION=reverb
+REVERB_APP_ID=my-app-id
+REVERB_APP_KEY=my-app-key
+REVERB_APP_SECRET=my-app-secret
+REVERB_HOST="localhost"
+REVERB_PORT=8080
+REVERB_SCHEME=http
+REVERB_SERVER_HOST=0.0.0.0
+REVERB_SERVER_PORT=8080
+REVERB_SERVER_PATH=
+VITE_REVERB_APP_ID="${REVERB_APP_ID}"
+VITE_REVERB_APP_KEY="${REVERB_APP_KEY}"
+VITE_REVERB_HOST="${REVERB_HOST}"
+VITE_REVERB_PORT="${REVERB_PORT}"
+VITE_REVERB_SCHEME="${REVERB_SCHEME}"
+[0m$ [0mls app/Events 2>/dev/null; grep -rn "ListItemMutated" app resources tests 2>/dev/null; echo "-----NODE-----"; ls node_modules/laravel-echo node_modules/pusher-js 2>/dev/null | head -20
+ListItemMutated.php
+app/Livewire/List/Index.php:5:use App\Events\ListItemMutated;
+app/Livewire/List/Index.php:55:            event(new ListItemMutated(
+app/Livewire/List/Index.php:114:        event(new ListItemMutated(
+app/Livewire/List/Index.php:140:        event(new ListItemMutated(
+app/Livewire/List/Index.php:163:        event(new ListItemMutated(
+app/Livewire/List/Trash.php:5:use App\Events\ListItemMutated;
+app/Livewire/List/Trash.php:32:            event(new ListItemMutated(
+app/Livewire/List/Trash.php:61:                event(new ListItemMutated(
+app/Events/ListItemMutated.php:9:class ListItemMutated implements ShouldBroadcast
+tests/Feature/Events/ListItemMutatedTest.php:3:use App\Events\ListItemMutated;
+tests/Feature/Events/ListItemMutatedTest.php:8:    $event = new ListItemMutated(
+-----NODE-----
+node_modules/laravel-echo:
+dist
+LICENSE.md
+package.json
+resources
+
+node_modules/pusher-js:
+bower.json
+CHANGELOG.md
+cjs
+dist
+index.d.ts
+integration_tests_server
+LICENCE
+Makefile
+node.js
+package.json
+pusher-with-encryption
+react-native
+README.md
+> plan · deepseek/deepseek-v4.1-flash-1214
+[0m$ [0mcat app/Events/ListItemMutated.php; ls tests/Feature/Livewire/List/ 2>/dev/null; ls tests/Feature/Events/ 2>/dev/null; grep -rn "Event::fake\|ListItemMutated" tests/Feature 2>/dev/null
+<?php
+
+namespace App\Events;
+
+use Illuminate\Broadcasting\PrivateChannel;
+use Illuminate\Contracts\Broadcasting\ShouldBroadcast;
+use Illuminate\Foundation\Events\Dispatchable;
+
+class ListItemMutated implements ShouldBroadcast
+{
+    use Dispatchable;
+
+    public function __construct(
+        public ?int $id,
+        public ?string $product,
+        public ?int $quantity,
+        public ?bool $finish,
+        public string $action,
+        public int $userId,
+    ) {
+    }
+
+    public function broadcastOn(): PrivateChannel
+    {
+        return new PrivateChannel('list.'.$this->userId);
+    }
+}
+IndexTest.php
+ListItemMutatedTest.php
+tests/Feature/Events/ListItemMutatedTest.php:3:use App\Events\ListItemMutated;
+tests/Feature/Events/ListItemMutatedTest.php:8:    $event = new ListItemMutated(
+[0m$ [0mnpm run build 2>&1 | tail -15
+> build
+> vite build
+
+vite v6.2.5 building for production...
+(node:1865631) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+transforming...
+✓ 58 modules transformed.
+rendering chunks...
+computing gzip size...
+public/build/manifest.json              0.27 kB │ gzip:  0.15 kB
+public/build/assets/app-ysPB9FIk.css  180.54 kB │ gzip: 24.26 kB
+public/build/assets/app-CSDUynNQ.js   128.92 kB │ gzip: 40.31 kB
+✓ built in 643ms
+> plan · deepseek/deepseek-v4.1-flash-1214
+[0m$ [0mfind tests -type f | sort
+tests/Feature/Auth/LoginNoCacheTest.php
+tests/Feature/Broadcast/ChannelAuthorizationTest.php
+tests/Feature/Events/ListItemMutatedTest.php
+tests/Feature/Livewire/List/IndexTest.php
+tests/Feature/Livewire/User/ProfileTest.php
+tests/Feature/Livewire/Users/CreateTest.php
+tests/Feature/Livewire/Users/DeleteTest.php
+tests/Feature/Livewire/Users/IndexTest.php
+tests/Feature/Livewire/Users/UpdateTest.php
+tests/Pest.php
+tests/TestCase.php
+tests/Unit/ExampleTest.php
+> plan · deepseek/deepseek-v4.1-flash-1214
+TASK 1: DONE
+TASK 2: DONE

@@ -2,6 +2,7 @@
 
 namespace App\Livewire\List;
 
+use App\Events\ListItemMutated;
 use App\Models\Item;
 use Livewire\Component;
 use TallStackUi\Traits\Interactions;
@@ -25,7 +26,18 @@ class Trash extends Component
 
     public function clearAll(): void
     {
-        Item::whereUserId(auth()->user()->id)->get()->each(fn ($item) => $item->delete());
+        Item::whereUserId(auth()->user()->id)->get()->each(function ($item) {
+            $item->delete();
+
+            event(new ListItemMutated(
+                id: $item->id,
+                product: $item->product,
+                quantity: $item->quantity,
+                finish: (bool) $item->finish,
+                action: 'cleared',
+                userId: auth()->user()->id,
+            ));
+        });
         $this->dispatch('CLEAR::ALL');
     }
 
@@ -43,7 +55,18 @@ class Trash extends Component
         Item::whereUserId(auth()->user()->id)
             ->where('finish', true)
             ->get()
-            ->each(fn ($item) => $item->delete());
+            ->each(function ($item) {
+                $item->delete();
+
+                event(new ListItemMutated(
+                    id: $item->id,
+                    product: $item->product,
+                    quantity: $item->quantity,
+                    finish: (bool) $item->finish,
+                    action: 'cleared',
+                    userId: auth()->user()->id,
+                ));
+            });
         $this->dispatch('CLEAR::SELECTED');
     }
 }
