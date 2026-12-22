@@ -32,7 +32,7 @@ class Update extends Component
     public function load(User $user): void
     {
         $this->user = $user;
-        $this->role = $user->roles->first()?->name ?? 'user';
+        $this->role = $user->roles->first()->name ?? 'user';
 
         $this->modal = true;
     }

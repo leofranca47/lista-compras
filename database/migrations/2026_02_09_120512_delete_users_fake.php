@@ -5,7 +5,7 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
-return new class extends Migration {
+return new class () extends Migration {
     public function up(): void
     {
         Schema::table('users', function (Blueprint $table) {
@@ -14,7 +14,7 @@ return new class extends Migration {
                 if ($user->email === 'casa@casa.com') {
                     $user->assignRole('admin');
                 } else {
-                    if($user->created_at->isToday()){
+                    if ($user->created_at->isToday()) {
                         $user->delete();
                     }
                 }
