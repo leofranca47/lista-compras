@@ -36,9 +36,10 @@ it('verifies component headers', function () {
 
     $headers = [
         ['index' => 'id', 'label' => '#'],
-        ['index' => 'name', 'label' => 'Name'],
+        ['index' => 'name', 'label' => 'Nome'],
         ['index' => 'email', 'label' => 'E-mail'],
-        ['index' => 'created_at', 'label' => 'Created'],
+        ['index' => 'role', 'label' => 'Perfil', 'sortable' => false],
+        ['index' => 'created_at', 'label' => 'Criado em'],
         ['index' => 'action', 'sortable' => false],
     ];
 

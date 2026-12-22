@@ -38,6 +38,7 @@ it('updates user name and email', function () {
     Livewire::test(Update::class, ['user' => $this->original])
         ->set('user.name', 'Updated Name')
         ->set('user.email', 'updated@example.com')
+        ->set('role', 'user')
         ->call('save')
         ->assertHasNoErrors();
 
@@ -74,6 +75,7 @@ it('updates password when provided', function () {
     Livewire::test(Update::class, ['user' => $this->original])
         ->set('password', 'new-password-123')
         ->set('password_confirmation', 'new-password-123')
+        ->set('role', 'user')
         ->call('save')
         ->assertHasNoErrors();
 
@@ -87,6 +89,7 @@ it('does not update password when not provided', function () {
 
     Livewire::test(Update::class, ['user' => $this->original])
         ->set('user.name', 'Updated Name')
+        ->set('role', 'user')
         ->call('save')
         ->assertHasNoErrors();
 
@@ -114,6 +117,7 @@ it('requires minimum password length', function () {
 it('dispatches updated event', function () {
     Livewire::test(Update::class, ['user' => $this->original])
         ->set('user.name', 'Updated Name')
+        ->set('role', 'user')
         ->call('save')
         ->assertDispatched('updated');
 });
@@ -123,6 +127,7 @@ it('resets form after successful update', function () {
         ->set('user.name', 'Updated Name')
         ->set('password', 'new-password-123')
         ->set('password_confirmation', 'new-password-123')
+        ->set('role', 'user')
         ->call('save')
         ->assertSet('password', null)
         ->assertSet('password_confirmation', null);
