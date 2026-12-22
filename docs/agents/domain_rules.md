@@ -6,65 +6,73 @@
 
 ### Overview
 
-- Concepts: shopping list item (product + quantity + finish flag), per-user ownership, soft delete / trash, roles (`user`, `admin`), session-based auth with rate limiting, no-cache response policy.
-- Core files: `app/Livewire/List/Index.php`, `app/Livewire/List/Trash.php`, `app/Livewire/Users/*.php`, `app/Models/Item.php`, `app/Models/User.php`, `database/seeders/RoleSeeder.php`, `app/Http/Middleware/NoCacheMiddleware.php`.
+- Concepts: shopping-list item (product + quantity + `finish` flag), per-user ownership, soft delete / trash, Spatie roles (`user`, `admin`), session auth with rate limiting, no-cache response policy, real-time list sync via broadcast.
+- Core files: `app/Livewire/List/Index.php`, `app/Livewire/List/Trash.php`, `app/Livewire/Users/*.php`, `app/Livewire/User/Profile.php`, `app/Models/{Item,User}.php`, `app/Events/ListItemMutated.php`, `database/seeders/RoleSeeder.php`, `app/Http/Middleware/NoCacheMiddleware.php`.
 
 ### Product names are upper-cased before persistence
 
-`mb_strtoupper($this->item)` on both create and lookup (`app/Livewire/List/Index.php:41,58,64,74`) — the canonical product key is the upper-cased string.
+`mb_strtoupper($this->item)` on both create and lookup — the canonical product key is the upper-cased string (`app/Livewire/List/Index.php:47,74,82,92`).
 
-### `save()` upserts by product name and merges quantities
+### `save()` upserts by product name per user and merges quantities
 
 Lookup: `Item::whereProduct(upper)->whereUserId(auth id)->first()`.
 
 | Condition | Behavior |
 |---|---|
-| `$itemId !== null` (edit mode) | Update row, reset `finish` to `false`, sync in-memory collection |
-| Product not found for user | `Item::create` with `quantity`, `user_id`, `finish` defaults |
-| Product already exists | `quantity = old + new` merge (`$item->update(['quantity' => $item->quantity + $this->quantity])`) |
+| `$itemId !== null` (edit mode) | Update row: product upper-cased, quantity replaced (not merged), `finish` reset to `false`, sync in-memory collection (`List/Index.php:44-72`) |
+| Product not found for user | `Item::create` with `product`/`quantity`/`user_id` (`finish` defaults `false` in schema) |
+| Product already exists | `quantity = old + new` merge (`$item->update(['quantity' => $item->quantity + $this->quantity])`, `List/Index.php:87-89`) |
 
-- Implemented in `app/Livewire/List/Index.php::save()`. Extend by adding branches before the `existsItem` sync block.
+- Extend by adding branches in `app/Livewire/List/Index.php::save()` before the `$existsItem` collection sync.
+- Invariant held in code, not schema: one row per (upper-cased product, user) — no unique index in the migration.
 
 ### Validation: item required string, quantity integer ≥ 1
 
-`rules()`: `'item' => 'required|string'`, `'quantity' => 'required|integer|min:1'`; pt-BR messages in `messages()` (`app/Livewire/List/Index.php:153-168`).
+`rules()`: `'item' => 'required|string'`, `'quantity' => 'required|integer|min:1'`; pt-BR messages in `messages()` (`app/Livewire/List/Index.php:198-213`).
 
-### `finish` is a toggle on the DB row and the in-memory collection
+### `finish` toggles on the DB row and the in-memory collection
 
-`toggle(Item $item)` flips `finish` via `update(['finish' => !$item->finish])` and mirrors it into `$this->items` map (`app/Livewire/List/Index.php:105-117`).
+`toggle(Item $item)` → `update(['finish' => !$item->finish])` and mirrors the flip into `$this->items` (`app/Livewire/List/Index.php:132-153`).
 
-### Deletion is soft, per user, behind a confirm dialog
+### Deletion is soft, per-user, behind a confirm dialog
 
-`delete()` calls `$item->delete()` (SoftDeletes, `deleted_at` set) and filters the collection (`app/Livewire/List/Index.php:127-131`). `Trash::clearAll` deletes all user items; `Trash::clearSelected` deletes only `finish = true` rows, then dispatch `CLEAR::ALL` / `CLEAR::SELECTED` events consumed by `Index` via `#[On]` (`app/Livewire/List/Trash.php:26-48`).
+- `confirmDelete()` → TallStackUI question dialog → `delete()` → `$item->delete()` (SoftDeletes, `deleted_at` set) + collection filter (`app/Livewire/List/Index.php:155-176`).
+- `Trash::clearAll()` soft-deletes all user items; `clearSelected()` only `finish = true` rows; each deleted row fires `ListItemMutated(action: 'cleared')`, then the component dispatches `CLEAR::ALL` / `CLEAR::SELECTED` (`app/Livewire/List/Trash.php:27-72`).
+- `Index` consumes those events via `#[On]` handlers that only reset/drop entries in the in-memory collection — DB deletion already happened in `Trash` (`app/Livewire/List/Index.php:185-196`).
 
 ### Items are strictly per-user
 
-Every query scopes `whereUserId` (`fillItensByUser`, `Trash::clearAll/clearSelected`); `items.user_id` is an FK to `users.id` (`database/migrations/2025_07_10_070548_create_items_table.php:16`).
+Every query scopes `whereUserId` (`fillItensByUser`, `Trash::clearAll/clearSelected`); `items.user_id` is an FK to `users.id` (`database/migrations/2025_07_10_070548_create_items_table.php:15-16`).
 
-### Roles: `user` and `admin`, seeded
+### Roles: `user` and `admin`, seeded, no permissions
 
-`RoleSeeder` creates exactly `'user'` and `'admin'` Spatie roles; `DatabaseSeeder` delegates to it. Only route-level guard exists: `/users` → `role:admin` middleware alias (`routes/web.php:14`, `bootstrap/app.php:17`).
+`RoleSeeder` creates exactly `'user'` and `'admin'` Spatie roles (`Permission::create` calls are commented out); `DatabaseSeeder` delegates to it. Only guard is route-level: `/users` → `role:admin` alias (`routes/web.php:14`, `bootstrap/app.php:18`).
 
 ### Admin user management rules
 
 | Rule | Where |
 |---|---|
-| New users get `email_verified_at = now()` and assigned `$role` (`in:admin,user`) | `app/Livewire/Users/Create.php::save` |
-| Email unique, ignored on update (`Rule::unique(...)->ignore($this->user->id)`) | `app/Livewire/Users/Update.php::rules` |
-| Update syncs roles (`syncRoles`) instead of assigning | `app/Livewire/Users/Update.php::save` |
-| Admin index excludes self (`whereNotIn('id', [Auth::id()])`), searches `name`/`email` via `whereAny`, paginated (`$quantity` default 5) | `app/Livewire/Users/Index.php::rows` |
-| Delete is a confirm-dialog soft flow dispatching `deleted` | `app/Livewire/Users/Delete.php` |
+| New users get `password = bcrypt(input)` (nullable, min 8, confirmed), `email_verified_at = now()`, `assignRole($role)` with `$role in:admin,user` | `app/Livewire/Users/Create.php:35-80` |
+| Email unique, ignored on update (`Rule::unique('users','email')->ignore($this->user->id)`) | `app/Livewire/Users/Update.php:40-67` |
+| Update syncs roles (`syncRoles`) instead of assigning; password replaced only when provided | `app/Livewire/Users/Update.php:69-83` |
+| Admin index excludes self (`whereNotIn('id', [Auth::id()])`), searches `name`/`email` via `whereAny` like, sorted default `created_at desc`, paginated `$quantity = 5` | `app/Livewire/Users/Index.php:41-51` |
+| Delete = `#[Renderless] confirm()` question dialog → `delete()` (`$user->delete()`), dispatch `deleted` | `app/Livewire/Users/Delete.php` |
+| Profile updates only `name` + optional confirmed password (`Rules\Password::defaults()`); email is not editable there | `app/Livewire/User/Profile.php:28-62` |
 
 ### Login is rate-limited (5 attempts) and sessions regenerate
 
-`LoginRequest::ensureIsNotRateLimited` throws `Lockout` event + `ValidationException` at 5 attempts; `authenticate()` hits/clears `RateLimiter` per `email|ip` key; `RegisteredUserController::store` regenerates session after `Auth::login` (`app/Http/Requests/Auth/LoginRequest.php:27-64`).
+`LoginRequest::ensureIsNotRateLimited` fires `Lockout` and throws `ValidationException` (`auth.throttle`) after 5 attempts on the `lower(email)|ip` throttle key; `authenticate()` hits/clears `RateLimiter` around `Auth::attempt` (`app/Http/Requests/Auth/LoginRequest.php:27-64`). `RegisteredUserController::store` regenerates the session after `Auth::login` (`app/Http/Controllers/Auth/RegisteredUserController.php:38-40`).
 
-### Auth pages never cache
+### Guest auth pages never cache
 
-`NoCacheMiddleware` sets `Cache-Control: no-cache, no-store, max-age=0, must-revalidate`, `Pragma: no-cache`, `Expires: Sun, 02 Jan 2000…` on `/` and guest auth routes; enforced by `tests/Feature/Auth/LoginNoCacheTest.php` (`app/Http/Middleware/NoCacheMiddleware.php:16-25`).
+`NoCacheMiddleware` sets `Cache-Control: no-cache, no-store, max-age=0, must-revalidate`, `Pragma: no-cache`, `Expires: Sun, 02 Jan 1990 00:00:00 GMT` (`app/Http/Middleware/NoCacheMiddleware.php:16-25`); applied to `/` (`routes/web.php:9`) and the `guest` group (`routes/auth.php:7`); enforced by `tests/Feature/Auth/LoginNoCacheTest.php`.
+
+### Broadcast: every mutation reaches the owner's private channel
+
+`ListItemMutated` implements `ShouldBroadcast` on `PrivateChannel('list.'.$this->userId)` with `{id, product, quantity, finish, action, userId}`; `routes/channels.php` authorizes only `$user->id === $userId` (`app/Events/ListItemMutated.php`, tested in `tests/Feature/Broadcast/ChannelAuthorizationTest.php`).
 
 ## Related documents
 
 - [`data_model.md`](data_model.md) — items/users/roles schema and migrations
-- [`api_contracts.md`](api_contracts.md) — routes and request shapes
+- [`api_contracts.md`](api_contracts.md) — routes, wire API, message formats
 - [`architecture.md`](architecture.md) — where components and middleware live

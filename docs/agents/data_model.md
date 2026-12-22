@@ -10,36 +10,40 @@
 
 | Column | Type | Notes |
 |---|---|---|
-| `id` | bigints, PK | `database/migrations/2025_07_10_070548_create_items_table.php` |
+| `id` | bigIncrements, PK | `database/migrations/2025_07_10_070548_create_items_table.php:11` |
 | `product` | string | upper-cased before write (`mb_strtoupper` in `List\Index::save`) |
 | `quantity` | integer | merged additively on duplicate product |
-| `finish` | boolean, default `false` | toggled, drives "clear selected" |
+| `finish` | boolean, default `false` | toggled; drives "clear selected" |
 | `user_id` | unsignedBigInteger, FK → `users.id` | ownership scope |
 | `deleted_at` | timestamp, nullable | `softDeletes()` |
 | `created_at`/`updated_at` | timestamps | |
 
-- Fillable: `product`, `quantity`, `user_id`, `finish`; traits `SoftDeletes`, `HasFactory`.
+- Fillable: `product`, `quantity`, `user_id`, `finish`; traits `SoftDeletes`, `HasFactory` (`app/Models/Item.php:9-19`).
 - Invariant enforced in code, not schema: one row per (upper-cased product, user) — maintained by `List\Index::save()`'s find-then-create/merge branch; no unique index in the migration.
-- Factory: `database/factories/ItemFactory.php` (`product: word()`, `quantity: randomNumber()`).
+- Factory: `database/factories/ItemFactory.php` — `product: word()`, `quantity: randomNumber()`.
 
 #### `User` (`app/Models/User.php`, table `users` — Laravel default `0001_01_01_000000` migration)
 
 | Column | Type | Notes |
 |---|---|---|
 | `name`, `email`, `password` | string | fillable; `password` cast `hashed` |
-| `email_verified_at` | datetime | set to `now()` on admin-created users |
-| `remember_token` | string | hidden along with `password` |
+| `email_verified_at` | datetime | set to `now()` on admin-created users (`Users/Create::save`) |
+| `remember_token` | string | hidden with `password` |
 
-- Traits: `HasFactory`, `Notifiable`, `HasRoles` (Spatie). Factory: `database/factories/UserFactory.php` (`password` shared `Hash::make('password')` state).
-- Roles: Spatie tables (`roles`, `permissions`, `model_has_roles`, …) from `database/migrations/2026_02_09_105816_create_permission_tables.php`; `RoleSeeder` creates `user` and `admin` only.
+- Traits: `HasFactory`, `Notifiable`, `HasRoles` (Spatie) (`app/Models/User.php:20-24`).
+- Factory: `database/factories/UserFactory.php` — unique safe email, `email_verified_at: now()`, shared `Hash::make('password')`, `unverified()` state.
+
+#### Spatie permission tables
+
+`roles`, `permissions`, `model_has_permissions`, `model_has_roles`, `role_has_permissions` from `database/migrations/2026_02_09_105816_create_permission_tables.php` (guard-aware, team columns only when `permission.teams`); `RoleSeeder` creates exactly roles `user` and `admin`, no permissions. `database/migrations/2026_02_09_120512_delete_users_fake.php` is a data-cleanup migration.
 
 ### Storage
 
-- Engine: SQLite default (`DB_CONNECTION=sqlite`, `.env.example:23-28`); mysql host/port options commented out.
-- Schema location: `database/migrations/` — Laravel defaults (`users`, `cache`, `jobs`), then `items`, permission tables, `delete_users_fake` cleanup migration.
-- Migration tool: Laravel migrations (`php artisan migrate`, run automatically by `post-create-project-cmd` in `composer.json`).
-- Cache/in-memory: framework `cache` table (database cache store, `CACHE_STORE`), sessions `SESSION_DRIVER` — no custom cache layer in `app/`.
-- Stray files `testing_test_2`…`testing_test_6` (SQLite DBs) sit at the repo root; nothing in code references them.
+- Engine: SQLite default (`DB_CONNECTION=sqlite`, `.env.example`); MySQL/MariaDB/PgSQL available via `docker/` Sail contexts; `SESSION_DRIVER=database`, `CACHE_STORE=file` defaults.
+- Schema location: `database/migrations/` — framework defaults (`users`, `cache`, `jobs`), then `items`, permission tables, `delete_users_fake`.
+- Migration tool: Laravel migrations (`php artisan migrate`; `post-create-project-cmd` in `composer.json` runs `migrate --graceful` + `db:seed`).
+- Cache/in-memory: framework `cache` table migration exists (`0001_01_01_000001`); sessions live in the database by `SESSION_DRIVER`; no custom cache layer in `app/`.
+- Stray files `testing_test_2`…`testing_test_6` (SQLite DBs) sit at the repo root; nothing in code references them — test artifacts, do not commit.
 
 ## Related documents
 

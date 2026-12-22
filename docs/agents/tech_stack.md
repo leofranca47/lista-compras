@@ -6,46 +6,47 @@
 
 ### Runtime and language
 
-- **Language**: PHP ^8.2 (`composer.json` `require.php`); runtime image `sail-8.3/app` (PHP 8.3) in `docker-compose.yml`
-- **Framework**: Laravel ^12.0 (`composer.json` `require.laravel/framework`) with Livewire ^3.0.0 as the reactive component layer; UI kit TallStackUI ^2.9.0
-- **Frontend build**: Vite ^6.2 + `laravel-vite-plugin` ^1.0 + `tailwindcss` ^4.0.7 (`@tailwindcss/vite`, `@tailwindcss/forms` ^0.5.10) — `vite.config.js` inputs `resources/css/app.css`, `resources/js/app.js`
-- **Package managers**: Composer (PHP) + npm (`package-lock.json` present)
-- **PWA**: `silviolleite/laravelpwa` ^2.0 — manifest via `config/laravelpwa.php`, `public/serviceworker.js`
-- **Roles/permissions**: `spatie/laravel-permission` ^6.24 (`role:admin` alias in `bootstrap/app.php`)
+- **Language**: PHP ^8.2 (`composer.json` `require.php`); Sail runtime image `sail-8.3/app` = PHP 8.3 (`docker-compose.yml`, build context `docker/8.3`)
+- **Framework**: Laravel ^12.0 (`lararavel/framework`), Livewire ^3.0.0 (reactive component layer), TallStackUI ^2.9.0 (UI kit), Tailwind CSS ^4.0.7 (JS side)
+- **Frontend build**: Vite ^6.2 + `laravel-vite-plugin` ^1.0 + `@tailwindcss/vite` ^4.0.7 (`vite.config.js` inputs `resources/css/app.css`, `resources/js/app.js`, refresh on `resources/views/**`)
+- **Package managers**: Composer (PHP) + npm (JS, `package-lock.json` present)
+- **Broadcast**: `laravel/reverb` ^1.15 server-side; `laravel-echo` ^2.6.3 + `pusher-js` ^8.6.0 client-side (`package.json`)
+- **Roles**: `spatie/laravel-permission` ^6.24 (`role` alias in `bootstrap/app.php`)
 
 ### Tests
 
 | Concern | Tool | Version | Evidence |
 |---|---|---|---|
-| Runner | Pest (+ `pest-plugin-laravel`) | ^3.7 / ^3.1 | `composer.json` require-dev; config `phpunit.xml` |
-| Base | `Tests\TestCase` + `RefreshDatabase` applied to `tests/Feature` | — | `tests/Pest.php` |
-| Assertions | Pest `expect()` API (+ custom `toBeOne`) | ^3.7 | `tests/Pest.php:7` |
-| Mocks | Mockery | ^1.6 | `composer.json` require-dev |
-| Coverage tool | none found | — | no coverage config in `phpunit.xml`/CI |
+| Runner | Pest + pest-plugin-laravel | ^3.7 / ^3.1 | `composer.json` require-dev; `phpunit.xml` |
+| Base | `Tests\TestCase` + `RefreshDatabase` over all of `tests/Feature` | — | `tests/Pest.php:3-5` |
+| Assertions | Pest `expect()` API + custom `toBeOne` | ^3.7 | `tests/Pest.php:7-9` |
+| Mocks / fake data | Mockery / FakerPHP | ^1.6 / ^1.23 | `composer.json` require-dev |
+| Coverage tool | none found | — | no coverage config in `phpunit.xml`, no CI workflow |
 
 ### External integrations
 
 | System | Client wiring | Notes |
 |---|---|---|
-| Database | Eloquent; default `DB_CONNECTION=sqlite` (`.env.example`), commented mysql options | Migrations in `database/migrations/`; stray `testing_test_2..6` SQLite DBs sit at repo root, unreferenced |
-| Queue | `QUEUE_CONNECTION=database`; jobs tables migration `0001_01_01_000002` | `composer dev` runs `queue:listen --tries=1`; no worker classes in `app/` |
-| Docker dev env | Laravel Sail ^1.41 (`docker-compose.yml`, `docker/8.0`–`docker/8.4`) | Ports `APP_PORT/-80`, `VITE_PORT/-5173` |
-| PWA client | `config/laravelpwa.php` + `public/serviceworker.js` | Service worker + manifest |
+| Database | Eloquent; default `DB_CONNECTION=sqlite` (`.env.example`), MySQL/MariaDB/PgSQL via `docker/` | Migrations in `database/migrations/` |
+| Queue | `QUEUE_CONNECTION=database`; jobs tables migration `0001_01_01_000002` | `composer dev` runs `queue:listen --tries=1`; no worker classes |
+| Websockets | `config/reverb.php`; `REVERB_*` + `VITE_REVERB_*` env vars | `BROADCAST_CONNECTION=reverb`; `php artisan reverb:start` in `composer dev` |
+| Docker dev env | Laravel Sail ^1.41 (`docker-compose.yml`, `docker/8.0`–`docker/8.4`) | Ports `APP_PORT`→80, `VITE_PORT`→5173 |
+| PWA | `config/laravelpwa.php` + `public/serviceworker.js` | `silviolleite/laravelpwa` ^2.0 |
 
-### Commands (from `composer.json` scripts + `package.json`)
+### Commands
 
 | Command | Purpose |
 |---|---|
-| `npm run build` | `vite build` |
-| `./vendor/bin/pest --parallel` | Run tests |
-| `./vendor/bin/pint` | Format |
-| `./vendor/bin/pint --test` | Check style without writing |
-| `./vendor/bin/phpstan analyse` | Static analysis (level 5 on `app/`) |
-| `composer ci` | `pint --test` + `phpstan analyse` + `pest --parallel` |
-| `composer dev` | `concurrently`: `artisan serve`, `queue:listen --tries=1`, `pail`, `npm run dev` |
+| `npm run build` | `vite build` (`package.json` scripts.build) |
+| `npm run dev` | `vite` dev server (`package.json` scripts.dev) |
+| `composer test` / `./vendor/bin/pest --parallel` | Test suite (`composer.json` scripts.test) |
+| `composer format` / `./vendor/bin/pint` | Format (PSR-12 preset, `pint.json`) |
+| `composer analyse` / `./vendor/bin/phpstan analyse` | Static analysis (larastan level 5 on `app/`, `phpstan.neon`) |
+| `composer ci` | `pint --test` + `phpstan analyse` + `pest --parallel` (`composer.json` scripts.ci) |
+| `composer dev` | concurrently 5 processes: `artisan serve`, `queue:listen --tries=1`, `pail --timeout=0`, `npm run dev`, `reverb:start` |
 
 ## Related documents
 
-- [`architecture.md`](architecture.md) — layering and directory layout
-- [`dependencies.md`](dependencies.md) — full runtime/dev dependency table
+- [`dependencies.md`](dependencies.md) — full runtime/dev/npm dependency tables
 - [`coding_guidelines.md`](coding_guidelines.md) — enforcement points for style rules
+- [`architecture.md`](architecture.md) — where each integration is wired

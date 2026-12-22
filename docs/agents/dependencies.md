@@ -11,13 +11,14 @@ All versions from `composer.json` / `package.json`.
 | Service | Purpose | Wiring |
 |---|---|---|
 | Database (SQLite default; MySQL/MariaDB/PgSQL via Sail) | persistence | `.env.example` `DB_*`, `docker/{mariadb,mysql,pgsql}/` |
-| Database queue | job storage/processing | `QUEUE_CONNECTION=database`, jobs migration, `composer dev` → `queue:listen --tries=1` |
+| Database queue | job storage/processing | `QUEUE_CONNECTION=database`, `0001_01_01_000002_create_jobs_table.php`, `composer dev` → `queue:listen --tries=1` |
+| Reverb websockets | real-time `ListItemMutated` broadcast | `laravel/reverb` ^1.15, `config/reverb.php`, `REVERB_*`/`VITE_REVERB_*` in `.env.example`, `BROADCAST_CONNECTION=reverb` |
 | Redis/Memcached (optional) | cache/broadcast backends | `REDIS_*`, `MEMCACHED_HOST` in `.env.example`; not required by code |
 | Mail (SMTP; AWS SES vars present) | mailer | `MAIL_*`, `AWS_*` in `.env.example`; no app mailings coded |
 
 ### Internal libraries
 
-None — no private/first-party packages; `composer.json` `name` is `tallstackui/starter-kit` (the upstream starter kit identity).
+None — no private/first-party packages; `composer.json` `name` is `tallstackui/starter-kit` (upstream starter-kit identity; the business app is the shopping list).
 
 ### PHP runtime dependencies
 
@@ -25,9 +26,10 @@ None — no private/first-party packages; `composer.json` `name` is `tallstackui
 |---|---|---|
 | `laravel/framework` | ^12.0 | core framework |
 | `livewire/livewire` | ^3.0.0 | reactive component layer — all features are Livewire components |
-| `tallstackui/tallstackui` | ^2.9.0 | UI kit (buttons, dialogs via `Interactions` trait) |
-| `spatie/laravel-permission` | ^6.24 | roles/permissions (`role:admin` route middleware) |
-| `silviolleite/laravelpwa` | ^2.0 | PWA manifest + `public/serviceworker.js` |
+| `tallstackui/tallstackui` | ^2.9.0 | UI kit — dialogs/toasts via `Interactions` trait |
+| `laravel/reverb` | ^1.15 | first-party websocket server for broadcast |
+| `spatie/laravel-permission` | ^6.24 | roles (`user`/`admin`), `role:admin` route middleware |
+| `silviolleite/laravelpwa` | ^2.0 | PWA manifest (`config/laravelpwa.php`, `public/serviceworker.js`) |
 | `laravel/tinker` | ^2.10.1 | REPL |
 
 ### Dev dependencies (PHP)
@@ -36,12 +38,12 @@ None — no private/first-party packages; `composer.json` `name` is `tallstackui
 |---|---|---|
 | `pestphp/pest` + `pestphp/pest-plugin-laravel` | ^3.7 / ^3.1 | test runner (`tests/`, `phpunit.xml`) |
 | `larastan/larastan` | ^3.1 | PHPStan Laravel-aware analysis (`phpstan.neon`, level 5) |
-| `laravel/pint` | ^1.21 | formatter (`pint.json`, psr12) |
-| `barryvdh/laravel-debugbar` | ^3.15 | dev debug bar (`storage/debugbar/`) |
+| `laravel/pint` | ^1.21 | formatter (`pint.json`, psr12 preset) |
+| `barryvdh/laravel-debugbar` | ^3.15 | debug toolbar |
 | `laradumps/laradumps` | ^4.0 | dump debugging |
-| `laravel/sail` | ^1.41 | Docker dev env (`docker-compose.yml`, `docker/8.0`–`8.4`) |
 | `laravel/breeze` | ^2.3 | auth scaffolding source (auth blades/controllers) |
 | `laravel/pail` | ^1.2.2 | log tailing in `composer dev` |
+| `laravel/sail` | ^1.41 | Docker dev env (`docker-compose.yml`, `docker/8.0`–`docker/8.4`) |
 | `fakerphp/faker` | ^1.23 | factory/test data |
 | `mockery/mockery` | ^1.6 | test mocks |
 | `nunomaduro/collision` | ^8.6 | CLI error rendering |
@@ -50,12 +52,15 @@ None — no private/first-party packages; `composer.json` `name` is `tallstackui
 
 | Package | Version | Role |
 |---|---|---|
+| `vite` | ^6.2 | asset bundler (`npm run build`) |
+| `laravel-vite-plugin` | ^1.0 | Vite–Laravel integration (inputs `app.css`, `app.js`, `vite.config.js`) |
 | `tailwindcss` + `@tailwindcss/vite` | ^4.0.7 | CSS engine (`vite.config.js` plugin) |
 | `@tailwindcss/forms` | ^0.5.10 | form styling |
-| `laravel-vite-plugin` | ^1.0 | Vite–Laravel integration (inputs `app.css`, `app.js`) |
-| `vite` | ^6.2 | asset bundler (`npm run build`) |
+| `laravel-echo` | ^2.6.3 | broadcast client for Reverb |
+| `pusher-js` | ^8.6.0 | protocol client behind echo |
 | `axios` | ^1.7.4 | HTTP client (`resources/js/bootstrap.js`) |
-| `concurrently` | ^9.0.1 | runs the 4 `composer dev` processes |
+| `concurrently` | ^9.0.1 | runs the 5 `composer dev` processes |
+| `autoprefixer` | ^10.4.20 | CSS prefixing |
 
 ## Related documents
 

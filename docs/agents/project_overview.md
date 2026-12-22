@@ -6,42 +6,43 @@
 
 ### Purpose
 
-Per-user shopping list web app (PT-BR UI): users register/login, CRUD list items with merged quantities, mark items as finished, clear all/selected, manage their profile, and admins manage other users — built on Laravel 12 + Livewire 3 + TallStackUI, installable as a PWA.
+Per-user shopping-list web app (pt-BR UI): users register/login, CRUD list items with quantity merging, toggle "finish", clear all/finished items, edit own profile, and admins manage other users — built on Laravel 12 + Livewire 3 + TallStackUI, PWA-installable, with real-time list updates broadcast over Reverb websockets.
 
 ### Business problem
 
-- Without it, a shared household/shopper has no single place to track what to buy per person.
-- Duplicate product entries would go unnoticed — `save()` upserts by product name and merges quantities (`app/Livewire/List/Index.php`).
-- Accidental deletions would be final — `items` table uses `softDeletes()` (`database/migrations/2025_07_10_070548_create_items_table.php`).
-- Non-admin users would see/change other people's accounts — `/users` is guarded by `role:admin` (`routes/web.php:14`).
+- Duplicate product entries would slip through — `save()` upserts by upper-cased product name per user and merges quantities (`app/Livewire/List/Index.php:74-90`).
+- Accidental deletions would be final — `items` uses `softDeletes()` (`database/migrations/2025_07_10_070548_create_items_table.php:17`).
+- Non-admins could manage other accounts — `/users` is guarded by `role:admin` (`routes/web.php:14`).
+- Stale cached login pages would surface — `NoCacheMiddleware` sets no-cache headers on `/` and guest auth routes (`routes/web.php:9`, `routes/auth.php:7`).
 
 ### Consumers and integrations
 
 | System | Role |
 |---|---|
-| Browser user | Registers, logs in, edits own shopping list and profile (Livewire components under `app/Livewire/`) |
-| Admin user | Manages other users (CRUD via `app/Livewire/Users/`) on `/users` |
-| PWA client | Installs the app via manifest + service worker (`config/laravelpwa.php`, `public/serviceworker.js`) |
+| Browser user | Registers, logs in, edits own list and profile (`app/Livewire/List/`, `app/Livewire/User/Profile.php`) |
+| Admin user | CRUD other users + role assignment (`app/Livewire/Users/`) on `/users` |
+| WebSocket client | Receives `ListItemMutated` broadcasts (`laravel-echo` + `pusher-js`, `package.json`) |
+| PWA client | Installs via manifest + service worker (`config/laravelpwa.php`, `public/serviceworker.js`) |
 | Laravel Sail | Docker dev environment (`docker-compose.yml`, `docker/8.0`–`docker/8.4`) |
 
 ### Macro flow
 
-1. `GET /` → `AuthenticatedSessionController::create` behind `nocache` middleware (`routes/web.php:9`); guest sees login, authed user is redirected.
-2. `POST /login` → `LoginRequest::authenticate()` rate-limits (5 attempts) and `Auth::attempt()`s (`app/Http/Requests/Auth/LoginRequest.php`).
-3. Authed requests hit `auth` group routes: `/dashboard` (renders `listBuy` blade → `livewire:list.index`), `/list`, `/user/profile`, `/users` (admin only).
-4. `List\Index::save()` validates (`required|string`, `required|integer|min:1`), upserts `Item` by upper-cased product name per user, merges quantity on existing row, syncs the in-memory `Collection`.
-5. `toggle()` flips `finish`; `confirmDelete()` → TallStackUI dialog → `delete()` soft-deletes.
-6. `List\Trash` `clearAll()`/`clearSelected()` soft-delete per user and dispatch `CLEAR::ALL` / `CLEAR::SELECTED` Livewire events back to `Index`.
-7. Terminal state: rows in `items` with `deleted_at` set; user management changes in `users` + Spatie `roles`/`model_has_roles`.
+1. `GET /` → `AuthenticatedSessionController::create` behind `nocache` middleware (`routes/web.php:9`).
+2. `POST /login` → `LoginRequest::authenticate()` — rate-limited at 5 attempts on an `email|ip` key, then `Auth::attempt()` (`app/Http/Requests/Auth/LoginRequest.php:27-64`).
+3. `POST /register` → `RegisteredUserController::store` validates, creates `User`, fires `Registered`, logs in, regenerates session, redirects to `dashboard` (`app/Http/Controllers/Auth/RegisteredUserController.php:22-43`).
+4. `GET /dashboard` renders `listBuy` view wrapping `livewire:list.index` (`routes/web.php:12`).
+5. `List\Index::save()` validates (`item required|string`, `quantity required|integer|min:1`), upserts `Item` by upper-cased product per user, merges quantity on an existing row, syncs the in-memory `$items` collection, fires `ListItemMutated`.
+6. `toggle()` flips `finish`; `confirmDelete()` → TallStackUI dialog → `delete()` soft-deletes; `List\Trash::clearAll/clearSelected` soft-delete per user and dispatch `CLEAR::ALL` / `CLEAR::SELECTED` back to `Index`.
+7. Terminal state: `items` rows with `deleted_at` set; user management changes in `users` + Spatie `model_has_roles`.
 
 ### Out of scope
 
-- No JSON/REST API, OpenAPI or GraphQL — server-rendered Livewire routes only (`bootstrap/app.php` wires `web` + `commands` + `health: '/up'`).
-- No dedicated queue worker classes — `composer dev` runs `queue:listen --tries=1` (composer.json `scripts.dev`).
-- No coverage tooling configured (`coverage_tool: none found`).
+- No JSON/REST API, OpenAPI or GraphQL — view + Livewire routes only (`routes/web.php`, `routes/auth.php`).
+- No scheduled jobs — `routes/console.php` ships only the `inspire` command.
+- No coverage tooling — `phpunit.xml` declares no coverage filter/config.
 
 ## Related documents
 
-- [`architecture.md`](architecture.md) — layering, directory layout, route/middleware wiring
-- [`domain_rules.md`](domain_rules.md) — upsert/merge, soft delete, role rules in detail
-- [`tech_stack.md`](tech_stack.md) — versions, runner commands, lint tools
+- [`architecture.md`](architecture.md) — layering, directory layout, integration points
+- [`tech_stack.md`](tech_stack.md) — language, framework, tool versions
+- [`domain_rules.md`](domain_rules.md) — upsert/merge, soft-delete, role rules

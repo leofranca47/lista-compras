@@ -6,79 +6,80 @@
 
 ### Style
 
-Monolithic server-rendered MVC (Laravel 12 slim bootstrap) where nearly all features are Livewire 3 components — classic Laravel `app/` layered layout with `routes/` definitions and Blade views, no HTTP JSON API layer.
+Monolithic server-rendered MVC (Laravel 12 slim bootstrap) where nearly every feature is a Livewire 3 component — `routes/` maps URLs to components/controllers, `app/Livewire/` holds all feature behavior, Blade views render; no HTTP JSON API layer.
 
 ### Directory layout
 
 ```text
 app/
+  Events/ListItemMutated.php        — broadcast event (private channel list.{userId})
   Http/
-    Controllers/Auth/    — AuthenticatedSessionController, RegisteredUserController (Breeze-derived)
-    Middleware/          — NoCacheMiddleware (alias 'nocache' in bootstrap/app.php)
-    Requests/Auth/       — LoginRequest (rate-limited login form request)
+    Controllers/Auth/                — AuthenticatedSessionController, RegisteredUserController
+    Middleware/NoCacheMiddleware.php — no-cache headers (alias 'nocache')
+    Requests/Auth/LoginRequest.php  — rate-limited login form request
   Livewire/
-    List/                 — Index (list CRUD), Trash (clear-all/selected)
-    Users/                — Index/Create/Update/Delete (admin CRUD)
-    User/Profile          — self-service profile
-    Traits/Alert          — shared TallStackUI dialog helpers
-  Models/                 — Item, User (Eloquent)
-  View/Components/        — AppLayout, GuestLayout blade components
-bootstrap/
-  app.php                 — slim bootstrap: routing, middleware aliases ('nocache', 'role'), health '/up'
-  providers.php, cache/
+    List/                            — Index (list CRUD), Trash (clear-all/selected)
+    Users/                           — Index/Create/Update/Delete (admin CRUD)
+    User/Profile.php                 — self-service profile (name + password)
+    Traits/Alert.php                 — TallStackUI Interactions helpers (success/error/warning/info/question)
+  Models/                            — Item (SoftDeletes), User (HasRoles)
+  View/Components/                   — AppLayout, GuestLayout
+bootstrap/app.php                     — routing (web, commands, channels, health '/up'), aliases 'nocache', 'role'
 database/
-  factories/              — ItemFactory, UserFactory
-  migrations/             — users/cache/jobs (0001_01_01_*), items, permission tables, delete_users_fake
-  seeders/                — DatabaseSeeder → RoleSeeder ('user', 'admin' roles)
-resources/
-  css/ js/                — Vite entries (app.css, app.js, bootstrap.js)
-  views/                  — auth blades, layouts/app+guest, listBuy, livewire/{list,users,user}
-routes/
-  web.php, auth.php       — HTTP routes; console.php — commands
-tests/
-  Pest.php, TestCase.php, Feature/{Auth, Livewire/*}, Unit/ExampleTest
-public/                   — index.php front controller, serviceworker.js (PWA), .htaccess
-docker/                   — Sail Dockerfiles 8.0–8.4 + mariadb/mysql/pgsql
+  factories/                          — ItemFactory, UserFactory
+  migrations/                        — users/cache/jobs (0001_*), items, permission tables, delete_users_fake
+  seeders/                            — DatabaseSeeder → RoleSeeder ('user', 'admin')
+routes/{web,auth,channels,console}.php
+resources/views/                      — auth blades, layouts, listBuy, livewire/{list,users,user}
+tests/{Feature/{Auth,Broadcast,Events,Livewire},Unit}
+public/                               — index.php front controller, serviceworker.js (PWA)
+docker/8.0–8.4 + mariadb/mysql/pgsql  — Sail build contexts
 ```
 
 ### Layer responsibilities
 
 | Layer | Owns | Does NOT own |
 |---|---|---|
-| `routes/` | URL → controller/component mapping, `auth`/`guest`/`role:admin`/`nocache` middleware assignment | Business logic |
-| `app/Http` | Login/register controllers, form request validation, NoCacheMiddleware headers | Persistence beyond `Auth::attempt`/`User::create` |
-| `app/Livewire` | All feature behavior: list upsert/merge/toggle/clear, user CRUD, profile update, dialog flows | Route definitions, HTTP response shaping |
+| `routes/` | URL → handler mapping, `auth`/`guest`/`role:admin`/`nocache` middleware assignment | Business logic |
+| `app/Http` | Login/register controllers, `LoginRequest` validation + rate limiting, no-cache headers | Feature behavior |
+| `app/Livewire` | All feature behavior: list upsert/merge/toggle/clear, admin user CRUD, profile update, dialog flows, `ListItemMutated` emission | Route definitions |
 | `app/Models` | Eloquent records, `SoftDeletes`, `HasRoles`, fillable/casts | Validation, component state |
-| `resources/views` | Blade templates + layouts (`<x-app-layout>`, `<x-guest-layout>`) | Logic beyond `@livewire` embeds |
+| `resources/views` | Blade templates + layouts (`<x-app-layout>`, `<x-guest-layout>`), `listBuy` wrapper | Logic beyond `@livewire` embeds |
 | `database/` | Migrations, factories, seeders | Runtime logic |
 
 ### External integration points
 
 | System | Client/config | Notes |
 |---|---|---|
-| MySQL/MariaDB/Postgres (optional) | `docker/` + commented vars in `.env.example` (`DB_HOST`, `DB_PORT`, …) | Default is `DB_CONNECTION=sqlite` |
-| Queue (database driver) | `QUEUE_CONNECTION=database`, jobs tables in `database/migrations/0001_01_01_000002_create_jobs_table.php` | Consumed by `composer dev` → `queue:listen --tries=1`; no worker classes in `app/` |
-| PWA (client) | `config/laravelpwa.php`, `public/serviceworker.js` | Manifest + offline service worker |
-| Spatie permissions | `role:admin` alias in `bootstrap/app.php` → `\Spatie\Permission\Middleware\RoleMiddleware` | Roles seeded by `database/seeders/RoleSeeder.php` |
+| Reverb websockets | `laravel/reverb` ^1.15, `config/reverb.php`, `REVERB_*` + `VITE_REVERB_*` in `.env.example`, `BROADCAST_CONNECTION=reverb` | `ListItemMutated` → private channel `list.{userId}`; `composer dev` runs `php artisan reverb:start` |
+| Database queue | `QUEUE_CONNECTION=database`; `jobs`/`failed_jobs`/`job_batches` tables (`database/migrations/0001_01_01_000002_create_jobs_table.php`) | `composer dev` runs `queue:listen --tries=1`; no worker classes in `app/` |
+| Spatie permissions | `role` alias in `bootstrap/app.php:18` → `\Spatie\Permission\Middleware\RoleMiddleware` | Roles `user`/`admin` seeded by `database/seeders/RoleSeeder.php` |
+| PWA | `config/laravelpwa.php`, `public/serviceworker.js` | Manifest + offline service worker |
+| Database engines | `docker/{mariadb,mysql,pgsql}` build contexts | Default `DB_CONNECTION=sqlite` |
 
-### Macro flow: login → shopping list mutation
+### Macro flow: login → list mutation → broadcast
 
 ```text
-+--------+     GET /        +-------------------+     auth?     +------------------+
-| Browser | --------------> | AuthSessionCtrl   | -------------> | redirect to     |
-+--------+   (nocache mw)   | create() -> view  |    guest      | login/register  |
-                             +-------------------+               +------------------+
++---------+  GET / (nocache)   +---------------------+  guest?   +------------------+
+| Browser | -----------------> | AuthSessionCtrl     | ---------> | login/register   |
++---------+                    | ::create -> view     |  authed   | redirect login   |
+                                +---------------------+           +------------------+
 POST /login -> LoginRequest::authenticate()
-  -> RateLimiter (5 attempts, Lockout event) -> Auth::attempt -> Session regenerate
-authed -> GET /dashboard or /list
-  -> Livewire List\Index::mount(#[CurrentUser] User)
-  -> save(): validate -> upsert Item (merge qty) -> sync $items Collection
-  -> toggle()/confirmDelete()->dialog->delete(): soft delete (deleted_at set)
-Trash::clearAll/clearSelected -> dispatch CLEAR::ALL / CLEAR::SELECTED -> Index resets state
+  -> RateLimiter (5 attempts, email|ip key) -> Auth::attempt -> session regenerate
+authed -> GET /dashboard (listBuy view) or GET /list
+  -> Livewire List\Index::mount(#[CurrentUser] User) -> fillItensByUser
+save(): validate -> Item::whereProduct(upper)->whereUserId(...)->first()
+  -> not found: Item::create | found: quantity merge (old + new)
+  -> sync $items collection -> event(ListItemMutated)
+toggle()/confirmDelete()->dialog->delete(): flip finish / soft delete (deleted_at)
+Trash::clearAll/clearSelected: soft-delete user items -> dispatch CLEAR::ALL/CLEAR::SELECTED
+  -> List\Index #[On(...)] handlers reset in-memory collection
+ListItemMutated -> ShouldBroadcast -> private 'list.{userId}' -> Reverb -> echo client
+  -> channel auth: routes/channels.php ($user->id === $userId)
 ```
 
 ## Related documents
 
-- [`project_overview.md`](project_overview.md) — purpose, macro flow, consumers
+- [`project_overview.md`](project_overview.md) — purpose, consumers, macro flow
 - [`domain_rules.md`](domain_rules.md) — upsert/merge, soft-delete, role-guard rules
-- [`api_contracts.md`](api_contracts.md) — route table, request payloads, auth behavior
+- [`api_contracts.md`](api_contracts.md) — route table, wire API, message formats

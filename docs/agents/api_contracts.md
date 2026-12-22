@@ -6,53 +6,54 @@
 
 ### HTTP endpoints
 
-No JSON/REST API, no OpenAPI/GraphQL schema — the surface is server-rendered Blade + Livewire routes defined in `routes/web.php` and `routes/auth.php`, wired by `bootstrap/app.php` (`web`, `commands`, `health: '/up'`).
+No JSON/REST API, no OpenAPI/GraphQL — the surface is server-rendered Blade + Livewire routes defined in `routes/web.php` and `routes/auth.php`, wired by `bootstrap/app.php` (`web`, `commands`, `channels`, `health: '/up'`).
 
 #### Route index
 
 | Method | Path | Auth | Handler | Notes |
 |---|---|---|---|---|
 | GET | `/` | none + `nocache` | `AuthenticatedSessionController::create` | `routes/web.php:9` |
-| GET | `/dashboard` | `auth` | view `listBuy` | wraps `livewire:list.index` in `<x-app-layout>` (`resources/views/listBuy.blade.php`) |
+| GET | `/dashboard` | `auth` | view `listBuy` | wraps `livewire:list.index` (`routes/web.php:12`) |
 | GET | `/users` | `auth` + `role:admin` | `App\Livewire\Users\Index` | paginated admin table |
-| GET | `/user/profile` | `auth` | `App\Livewire\User\Profile` | self-service profile |
-| GET | `/list` | `auth` | `App\Livewire\List\Index` | shopping list CRUD |
+| GET | `/user/profile` | `auth` | `App\Livewire\User\Profile` | name + password |
+| GET | `/list` | `auth` | `App\Livewire\List\Index` | shopping-list CRUD |
 | GET/POST | `/register` | `guest` + `nocache` | `RegisteredUserController::create/store` | `routes/auth.php:8-10` |
 | GET/POST | `/login` | `guest` + `nocache` | `AuthenticatedSessionController::create/store` | `routes/auth.php:12-14` |
 | POST | `/logout` | `auth` | `AuthenticatedSessionController::destroy` | `routes/auth.php:17` |
-| GET | `/up` | none | Laravel health route | `bootstrap/app.php:11` |
+| GET | `/up` | none | Laravel health route | `bootstrap/app.php:12` |
 
 #### Auth payloads
 
-Register (`RegisteredUserController::store`): `name` required string max 255, `email` unique on `users`, `password` confirmed + `Rules\Password::defaults()`; success → `Registered` event, login, session regenerate, redirect `dashboard`.
-
-Login form request (`app/Http/Requests/Auth/LoginRequest.php`):
+Login form request (`app/Http/Requests/Auth/LoginRequest.php:19-25`):
 
 ```json
 {
   "email": "user@example.com",
-  "password": "secret",
+  "password": "password",
   "remember": true
 }
 ```
 
-Error cases: validation errors (422 over Livewire/redirect-back); rate limit = 5 failed attempts → `ValidationException` with `auth.throttle` message keyed on `email|ip` (`LoginRequest::ensureIsNotRateLimited`).
+Register (`app/Http/Controllers/Auth/RegisteredUserController.php:24-28`): `name` required string max 255, `email` required lowercase unique on `users`, `password` required confirmed + `Rules\Password::defaults()`; success → `Registered` event → `Auth::login` → session regenerate → redirect `dashboard`.
+
+Error cases: failed credentials → `ValidationException` with `auth.failed` on `email`; 5 failed attempts on the `email|ip` throttle key → `Lockout` event + `auth.throttle` message (`LoginRequest::ensureIsNotRateLimited`, `app/Http/Requests/Auth/LoginRequest.php:42-58`). Failures surface as redirect-back validation errors, not JSON.
 
 #### Livewire component actions (public wire API)
 
 | Component | Action | Effect |
 |---|---|---|
-| `List\Index` | `save()` | validate → upsert/merge `Item` → sync collection (see `domain_rules.md`) |
+| `List\Index` | `save()` | validate → upsert/merge `Item` → sync collection (`domain_rules.md`) |
 | `List\Index` | `toggle(Item)` | flip `finish` on row + collection |
 | `List\Index` | `edit(Item)` / `confirmDelete(Item)` → `delete(Item)` | fill form / dialog → soft delete |
-| `List\Index` | `#[On('CLEAR::ALL')]` / `#[On('CLEAR::SELECTED')]` | reset state / drop finished entries |
-| `List\Trash` | `clearAll()` / `clearSelected()` | soft-delete user items (all / finished), dispatch events above |
+| `List\Index` | `reconcile()` | refill `$items` from DB for the user |
+| `List\Index` | `#[On('CLEAR::ALL')]` / `#[On('CLEAR::SELECTED')]` | reset collection / drop finished entries |
+| `List\Trash` | `confirmClearAll` / `confirmClearSelected` → `clearAll` / `clearSelected` | dialog → soft-delete user items (all / finished) → dispatch events |
 | `Users\Create` | `save()` | create user + `assignRole($role)` |
-| `Users\Update` | `save()` (via `#[On('load::user')]`) | update + `syncRoles` |
+| `Users\Update` | `#[On('load::user')] load(User)` / `save()` | fill modal / update + `syncRoles` |
 | `Users\Delete` | `#[Renderless] confirm()` → `delete()` | dialog → delete user, dispatch `deleted` |
 | `User\Profile` | `save()` | update name / optional password, dispatch `updated` |
 
-Example list-item state pushed into `List\Index::$items` (from `setItem()`, `app/Livewire/List/Index.php:187-195`; values like `ItemFactory` `word()` / `randomNumber()`):
+Item state pushed into `List\Index::$items` (from `setItem()`, `app/Livewire/List/Index.php:232-240`; product upper-cased by `save()`, quantity from `ItemFactory` `randomNumber()`):
 
 ```json
 {
@@ -65,7 +66,8 @@ Example list-item state pushed into `List\Index::$items` (from `setItem()`, `app
 
 ### Message formats (async)
 
-Queue: database driver (`QUEUE_CONNECTION=database`, `.env.example:38`); `jobs`, `failed_jobs`, `job_batches` tables exist (`database/migrations/0001_01_01_000002_create_jobs_table.php`) but no application job/dispatcher classes are defined in `app/` — `composer dev` runs `queue:listen --tries=1`. No retry/DLQ policy beyond `--tries=1` and `failed_jobs` retention.
+- Broadcast: `ListItemMutated` → `ShouldBroadcast` on private channel `list.{userId}`, payload `{id, product, quantity, finish, action, userId}`, `action` ∈ `created|updated|toggled|deleted|cleared` (`app/Events/ListItemMutated.php`); transport `BROADCAST_CONNECTION=reverb` (`.env.example`), client side `laravel-echo` + `pusher-js` with `VITE_REVERB_*` keys. Channel auth: `routes/channels.php` owner check, tested by `tests/Feature/Broadcast/ChannelAuthorizationTest.php`.
+- Queue: `QUEUE_CONNECTION=database`; `jobs`, `failed_jobs`, `job_batches` tables exist (`database/migrations/0001_01_01_000002_create_jobs_table.php`) but no application job classes are defined in `app/` — `composer dev` runs `queue:listen --tries=1`. No retry/DLQ policy beyond `--tries=1` + `failed_jobs` retention.
 
 ## Related documents
 

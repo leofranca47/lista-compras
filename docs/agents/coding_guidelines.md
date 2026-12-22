@@ -4,47 +4,53 @@
 
 ## AS IS — Current state
 
-### 1. PSR-12 code style via Laravel Pint
+### 1. PSR-12 style owned by Laravel Pint
 
-Formatting is owned by Pint — never hand-format around it. Run `./vendor/bin/pint`, check with `pint --test`; both gate `composer ci`.
+Never hand-format around Pint — run `./vendor/bin/pint`, check with `--test`; both gate `composer ci`.
 
-- Enforcement: `pint.json` = `{"preset": "psr12"}`; `composer.json` `scripts.format`/`scripts.ci`.
+- Enforcement: `pint.json` = `{"preset": "psr12"}`; `composer.json` `scripts.format` / `scripts.ci`.
 
-### 2. PHPStan level 5 on `app/` (larastan)
+### 2. PHPStan level 5 on `app/` via larastan
 
-Static analysis must pass before merge — `composer.json` `scripts.analyse` and `scripts.ci` run `./vendor/bin/phpstan analyse`.
+Static analysis must pass before merge.
 
-- Enforcement: `phpstan.neon` — `paths: [app/]`, `level: 5`, includes larastan + carbon extensions.
+- Enforcement: `phpstan.neon` — `paths: [app/]`, `level: 5`, includes larastan + nesbot/carbon extension.neon; run by `composer analyse` and `composer ci`.
 
 ### 3. Features are Livewire 3 components, not controllers
 
-All user-facing behavior lives under `app/Livewire/` (`List/Index`, `List/Trash`, `Users/{Index,Create,Update,Delete}`, `User/Profile`) rendered into Blade views (`resources/views/livewire/*`); HTTP controllers exist only for auth scaffolding (`app/Http/Controllers/Auth/`).
+All user-facing behavior lives under `app/Livewire/` (`List/Index`, `List/Trash`, `Users/{Index,Create,Update,Delete}`, `User/Profile`) rendered into `resources/views/livewire/*`; HTTP controllers exist only for auth (`app/Http/Controllers/Auth/`).
 
-- Evidence: `routes/web.php` maps `/users`, `/user/profile`, `/list` directly to component classes; `resources/views/listBuy.blade.php` is a one-line `<livewire:list.index />` wrapper inside `<x-app-layout>`.
+- Evidence: `routes/web.php` maps `/users`, `/user/profile`, `/list` directly to component classes; `resources/views/listBuy.blade.php` wraps `<livewire:list.index />` in `<x-app-layout>`.
 
-### 4. Editor basics pinned by `.editorconfig`
+### 4. UI feedback goes through TallStackUI `Interactions` — shared helpers in the `Alert` trait
 
-`utf-8`, `lf` EOL, 4-space indent, final newline, trimmed trailing whitespace; YAML at 2 spaces; `docker-compose.yml` back to 4.
+Dialogs/toasts use `TallStackUi\Traits\Interactions` (`List/Index`, `List/Trash` use it directly); the shared `success/error/warning/info/question` wrappers live in `app/Livewire/Traits/Alert.php` and are consumed by `Users/Create`, `Users/Update`, `Users/Delete`, `User/Profile`. Confirm flows chain `->confirm(...)->cancel(...)->send()`.
+
+- Evidence: `app/Livewire/List/Index.php:155-162` (`confirmDelete`), `app/Livewire/Users/Delete.php:25-32` (`#[Renderless] confirm()`).
+
+### 5. Validation in `rules()`/`messages()` methods, pt-BR user-facing copy
+
+Component validation is defined in a `rules()` array; messages are hand-written pt-BR. Auth uses FormRequest classes.
+
+- Evidence: `app/Livewire/List/Index.php:198-213` — `'item' => 'required|string'`, `'quantity' => 'required|integer|min:1'`, messages `O campo Descrição é obrigatório!`, `A quantidade minima é 1!`; `app/Http/Requests/Auth/LoginRequest.php:19-25`.
+
+### 6. Every list mutation fires `ListItemMutated`
+
+Create/update/toggle/delete/clear paths all `event(new ListItemMutated(...))` with an `action` string (`created`/`updated`/`toggled`/`deleted`/`cleared`).
+
+- Evidence: `app/Livewire/List/Index.php:60,119,145,168`; `app/Livewire/List/Trash.php:32,61`.
+
+### 7. Tests are Pest closures under `tests/Feature`, Livewire-tested via `Livewire::test`
+
+`tests/Pest.php` applies `Tests\TestCase` + `RefreshDatabase` to the whole `Feature` dir (SQLite default). New Livewire tests mirror `tests/Feature/Livewire/*` using `Livewire::test(...)` and `User::factory()->create()` auth in `beforeEach`.
+
+- Evidence: `tests/Feature/Livewire/List/IndexTest.php:8-17`; `tests/Feature/Livewire/Users/` suite.
+
+### 8. Editor basics pinned by `.editorconfig`
+
+UTF-8, `lf` EOL, 4-space indent, final newline, trimmed trailing whitespace; YAML at 2 spaces; `docker-compose.yml` back to 4; Markdown keeps trailing whitespace.
 
 - Enforcement: `.editorconfig` (`root = true`).
-
-### 5. Shared UI feedback goes through the `Alert` trait
-
-Dialogs/toasts use TallStackUI `Interactions`; shared `success/error/warning/info/question` helpers live in `app/Livewire/Traits/Alert.php` and are consumed via `use Alert;` (`Users/Create`, `Users/Update`, `Users/Delete`, `User/Profile`). Confirmation flows chain `->confirm(...)->cancel(...)->send()` (`app/Livewire/List/Index.php::confirmDelete`, `List/Trash.php`).
-
-- Evidence: `app/Livewire/Traits/Alert.php`; `app/Livewire/Users/Delete.php` uses `#[Renderless] confirm()`.
-
-### 6. Validation rules as `rules()`/`messages()` methods with pt-BR copy
-
-Component validation is defined in `rules()` arrays; user-facing messages are hand-written pt-BR (`O campo Descrição é obrigatório!`, `A quantidade minima é 1!` in `app/Livewire/List/Index.php::messages`). Auth requests use FormRequest classes (`app/Http/Requests/Auth/LoginRequest.php`).
-
-- Evidence: `app/Livewire/List/Index.php:153-168`; `app/Livewire/Users/Create.php::rules`.
-
-### 7. Tests are Pest closures under `tests/Feature`
-
-Feature tests are `it('...')` closures; `tests/Pest.php` extends `Tests\TestCase` + `RefreshDatabase` for the whole `Feature` dir. Exceptions exist (class-based `LoginNoCacheTest`), but new Livewire tests mirror `tests/Feature/Livewire/*` using `Livewire::test(...)`.
-
-- Evidence: `tests/Feature/Livewire/List/IndexTest.php`; `tests/Feature/Livewire/Users/` suite.
 
 ## Related documents
 

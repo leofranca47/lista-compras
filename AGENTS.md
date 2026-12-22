@@ -83,13 +83,13 @@ npm run build
 
 | File | Content |
 |---|---|
-| docs/agents/overview.md | Project purpose and stack summary |
-| docs/agents/architecture.md | App structure, layers, and data flow |
-| docs/agents/build_commands.md | Build, lint, test command reference |
+| docs/agents/project_overview.md | Project purpose, business problem, macro flow |
+| docs/agents/architecture.md | Directory layout, layer responsibilities, data flow |
+| docs/agents/tech_stack.md | Runtime, frameworks, test and command stack |
 | docs/agents/coding_guidelines.md | Code style rules and conventions |
-| docs/agents/testing.md | Test suite layout and Pest patterns |
-| docs/agents/api.md | Routes and HTTP surface |
-| docs/agents/troubleshooting.md | Known issues and fixes |
-| docs/agents/references.md | Dependency and reference index |
+| docs/agents/domain_rules.md | Shopping-list domain behavior rules |
+| docs/agents/api_contracts.md | Routes, auth payloads, Livewire wire API |
+| docs/agents/data_model.md | Entities, migrations, storage |
+| docs/agents/dependencies.md | PHP and npm dependency index |
 
 _End of AGENTS.md_
