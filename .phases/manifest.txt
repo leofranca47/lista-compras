@@ -1,5 +1,0 @@
-# stamp: PHASES.md@sha256:43b36406034d
-phase-01.md|1|Fundações backend (infra Reverb + evento + canal privado)
-phase-02.md|2|Emissão do evento e cliente Echo
-phase-03.md|3|Integração cliente (subscrição + reconciliação + resync)
-phase-04.md|4|Testes Pest + gate CI
