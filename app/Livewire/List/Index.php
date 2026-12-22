@@ -32,6 +32,11 @@ class Index extends Component
         return view('livewire.list.index');
     }
 
+    public function reconcile(): void
+    {
+        $this->fillItensByUser($this->user);
+    }
+
     public function save(): void
     {
         $this->validate();

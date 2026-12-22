@@ -59,4 +59,21 @@
             @endforeach
         </ul>
     @endif
+
+    @script
+        <script>
+            const userId = @js(auth()->id());
+
+            if (window.Echo && userId) {
+                window.Echo.private(`list.${userId}`)
+                    .listen('ListItemMutated', () => {
+                        $wire.reconcile();
+                    });
+
+                window.Echo.connector.pusher.connection.bind('connected', () => {
+                    $wire.reconcile();
+                });
+            }
+        </script>
+    @endscript
 </div>
