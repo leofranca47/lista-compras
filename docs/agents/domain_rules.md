@@ -6,73 +6,81 @@
 
 ### Overview
 
-- Concepts: shopping-list item (product + quantity + `finish` flag), per-user ownership, soft delete / trash, Spatie roles (`user`, `admin`), session auth with rate limiting, no-cache response policy, real-time list sync via broadcast.
-- Core files: `app/Livewire/List/Index.php`, `app/Livewire/List/Trash.php`, `app/Livewire/Users/*.php`, `app/Livewire/User/Profile.php`, `app/Models/{Item,User}.php`, `app/Events/ListItemMutated.php`, `database/seeders/RoleSeeder.php`, `app/Http/Middleware/NoCacheMiddleware.php`.
+The domain encodes: one shopping list per user, a single canonical item per (user, normalized product), quantity accumulation instead of duplication, purchase marking (`finish`), soft delete + trash lifecycle, two input sources (`web`, `alexa`) sharing one upsert path, and voice-specific access control (Passport scopes) plus voice-specific safety (request verification, dual rate limiting).
 
-### Product names are upper-cased before persistence
+### Item upsert and merge
 
-`mb_strtoupper($this->item)` on both create and lookup — the canonical product key is the upper-cased string (`app/Livewire/List/Index.php:47,74,82,92`).
+- Product is normalized with `mb_strtoupper(trim($product))`; lookup is by `product` + `user_id` (`app/Services/Items/UpsertItem.php:21-27`).
+- New item: `quantity = max(1, $quantity)`, persists `source` (`'web'|'alexa'`), `original_text`, `unit`; existing item: `quantity += max(1, $quantity)` (merge), returns `{item, isNew}` (`UpsertItem.php:29-47`).
+- Web edit path updates product/quantity and resets `finish = false`; create path delegates to `UpsertItem` (`app/Livewire/List/Index.php:41-118`).
+- Validation (web): `item` required|string, `quantity` required|integer|min:1, pt-BR messages (`List/Index.php:186-201`).
 
-### `save()` upserts by product name per user and merges quantities
+### Quantity parsing (voice)
 
-Lookup: `Item::whereProduct(upper)->whereUserId(auth id)->first()`.
+`parseQuantity` normalizes comma decimals, maps non-numeric or `< 1` to `1`, rounds (`app/Services/Alexa/IntentHandlers/AdicionarItem.php:82-101`). Speech distinguishes added vs merged: `Speech::itemAdded` vs `Speech::itemMerged` (total) (`AdicionarItem.php:61-65`, `app/Services/Alexa/Speech.php:37-76`).
 
-| Condition | Behavior |
+### Alexa intent routing matrix
+
+| Intent | Handler | Behavior |
+|---|---|---|
+| `AdicionarItemIntent` | `IntentHandlers/AdicionarItem` | UpsertItem with `source='alexa'`, `originalText`, `unit` slot; fires `ListItemMutated` action `updated` |
+| `ListarItensIntent` | `IntentHandlers/ListarItens` | Reads list ordered `finish asc, id asc`; speech limited to first 10 items + remaining count (`ListarItens.php:13-34`) |
+| `RemoverItemIntent` | `IntentHandlers/RemoverItem` | Deletes by normalized product name; guards missing slot / not found; fires `deleted` (`RemoverItem.php:23-75`) |
+| `MarcarCompradoIntent` | `IntentHandlers/MarcarComprado` | Sets `finish=true` by normalized product; guards missing slot / not found / already purchased; fires `toggled` (`MarcarComprado.php:23-79`) |
+| `AMAZON.HelpIntent` | `AlexaResponse::help()` | pt-BR help speech, session stays open |
+| `AMAZON.StopIntent`, `AMAZON.CancelIntent` | `AlexaResponse::stop()` | Ends session |
+| `AMAZON.FallbackIntent` / default | `AlexaResponse::fallback()` | Reprompt with help (`IntentDispatcher.php:29-38`) |
+
+Extend: add a handler class under `app/Services/Alexa/IntentHandlers/` + a `match` arm in `IntentDispatcher.php:29-38` + the intent in `resources/skill/interaction-model.json`.
+
+### Alexa scope enforcement matrix
+
+| Intent class | Required scopes |
 |---|---|
-| `$itemId !== null` (edit mode) | Update row: product upper-cased, quantity replaced (not merged), `finish` reset to `false`, sync in-memory collection (`List/Index.php:44-72`) |
-| Product not found for user | `Item::create` with `product`/`quantity`/`user_id` (`finish` defaults `false` in schema) |
-| Product already exists | `quantity = old + new` merge (`$item->update(['quantity' => $item->quantity + $this->quantity])`, `List/Index.php:87-89`) |
+| Mutation intents (`AdicionarItem`, `RemoverItem`, `MarcarComprado`) | `lista:read` + `lista:write` |
+| All others (read, Launch, help, fallback) | `lista:read` |
 
-- Extend by adding branches in `app/Livewire/List/Index.php::save()` before the `$existsItem` collection sync.
-- Invariant held in code, not schema: one row per (upper-cased product, user) — no unique index in the migration.
+Implemented in `app/Services/Alexa/TokenResolver.php:20-24,91-98` (`MUTATION_INTENTS`); enforcement at `app/Http/Controllers/AlexaSkillController.php:58-64` → 403 `'Escopo insuficiente.'`.
 
-### Validation: item required string, quantity integer ≥ 1
+### Alexa request verification
 
-`rules()`: `'item' => 'required|string'`, `'quantity' => 'required|integer|min:1'`; pt-BR messages in `messages()` (`app/Livewire/List/Index.php:198-213`).
+`VerifyAlexaRequest` middleware: requires `Signature` + `SignatureCertChainUrl` headers; cert URL must be HTTPS, port 443, host `s3.amazonaws.com`, path prefix `/echo.api/`, no traversal/userinfo; chain parsed, validity dates checked, leaf cert SAN must be `echo.api.amazon.com`; signature verified (SHA256/SHA1) over the raw body; request timestamp within ±150 s (`config/alexa.php` `timestamp_tolerance`); `applicationId` compared with `hash_equals`; cert chain cached 24 h (`alexa.certificate.cache_ttl_hours`). Covered by `tests/Feature/Alexa/RequestVerificationTest.php`.
 
-### `finish` toggles on the DB row and the in-memory collection
+### Rate limiting
 
-`toggle(Item $item)` → `update(['finish' => !$item->finish])` and mirrors the flip into `$this->items` (`app/Livewire/List/Index.php:132-153`).
+- Alexa endpoint: `throttle:alexa` limiter — 60/min keyed by sha256 of the access token (or `anonymous:{ip}` when absent) + 1000/min per IP (`app/Providers/AppServiceProvider.php:32-49`, `config/alexa.php:80-83`). Covered by `tests/Feature/Alexa/RateLimitTest.php`.
+- Login: lockout via `RateLimiter` after 5 attempts, fires `Lockout` event (`app/Http/Requests/Auth/LoginRequest.php:44`).
 
-### Deletion is soft, per-user, behind a confirm dialog
+### Trash and delete lifecycle
 
-- `confirmDelete()` → TallStackUI question dialog → `delete()` → `$item->delete()` (SoftDeletes, `deleted_at` set) + collection filter (`app/Livewire/List/Index.php:155-176`).
-- `Trash::clearAll()` soft-deletes all user items; `clearSelected()` only `finish = true` rows; each deleted row fires `ListItemMutated(action: 'cleared')`, then the component dispatches `CLEAR::ALL` / `CLEAR::SELECTED` (`app/Livewire/List/Trash.php:27-72`).
-- `Index` consumes those events via `#[On]` handlers that only reset/drop entries in the in-memory collection — DB deletion already happened in `Trash` (`app/Livewire/List/Index.php:185-196`).
+- Items soft-delete (`app/Models/Item.php:11`); restore via `app/Livewire/List/Trash.php`.
+- `clearAll` deletes all user items, fires `cleared` per item + dispatches Livewire event `CLEAR::ALL`; `clearSelected` deletes only `finish=true` items + dispatches `CLEAR::SELECTED` — both behind confirm dialogs (`app/Livewire/List/Trash.php:27-71`).
+- `List/Index` reacts: `#[On('CLEAR::ALL')]` resets state; `#[On('CLEAR::SELECTED')]` filters out finished items (`app/Livewire/List/Index.php:173-184`).
+- Users hard-delete (no SoftDeletes on `User`), behind renderless confirm (`app/Livewire/Users/Delete.php:31-40`).
 
-### Items are strictly per-user
+### Roles and admin boundaries
 
-Every query scopes `whereUserId` (`fillItensByUser`, `Trash::clearAll/clearSelected`); `items.user_id` is an FK to `users.id` (`database/migrations/2025_07_10_070548_create_items_table.php:15-16`).
+- Spatie roles `user` and `admin` seeded by `RoleSeeder`, no permissions defined (`database/seeders/RoleSeeder.php:19-23`).
+- `/users` requires `role:admin` middleware (alias registered `bootstrap/app.php:19`) (`routes/web.php:15`).
+- Admin user table excludes self (`whereNotIn('id', [Auth::id()])`), searchable by name/email, sorted `created_at desc`, paginated 5/page with query string (`app/Livewire/Users/Index.php:38-53`).
+- User create: unique email, optional confirmed password min:8, role in `['admin','user']`, `email_verified_at=now()`, `assignRole` (`app/Livewire/Users/Create.php:48-70`). Update: unique email ignoring self, `syncRoles`, password kept when null (`Update.php:62-77`).
+- Self profile: name + optional confirmed password with `Password::defaults()`, `Hash::make` (`app/Livewire/User/Profile.php:33-49`).
 
-### Roles: `user` and `admin`, seeded, no permissions
+### Connected devices / token lifecycle
 
-`RoleSeeder` creates exactly `'user'` and `'admin'` Spatie roles (`Permission::create` calls are commented out); `DatabaseSeeder` delegates to it. Only guard is route-level: `/users` → `role:admin` alias (`routes/web.php:14`, `bootstrap/app.php:18`).
+- `ConnectedDevices` lists active (non-revoked, unexpired) Passport tokens filtered to the Alexa skill client (`config('alexa.client.id')`); `revoke()` revokes token + its refresh tokens, owner-scoped (`app/Livewire/User/ConnectedDevices.php:38-72`).
+- Passport: access tokens expire 60 min, refresh tokens 10 years; scopes `lista:read` ('Ler sua lista de compras') / `lista:write` ('Adicionar, remover e marcar itens da sua lista') (`app/Providers/AppServiceProvider.php:24-30`).
 
-### Admin user management rules
+### Caching boundary on auth pages
 
-| Rule | Where |
-|---|---|
-| New users get `password = bcrypt(input)` (nullable, min 8, confirmed), `email_verified_at = now()`, `assignRole($role)` with `$role in:admin,user` | `app/Livewire/Users/Create.php:35-80` |
-| Email unique, ignored on update (`Rule::unique('users','email')->ignore($this->user->id)`) | `app/Livewire/Users/Update.php:40-67` |
-| Update syncs roles (`syncRoles`) instead of assigning; password replaced only when provided | `app/Livewire/Users/Update.php:69-83` |
-| Admin index excludes self (`whereNotIn('id', [Auth::id()])`), searches `name`/`email` via `whereAny` like, sorted default `created_at desc`, paginated `$quantity = 5` | `app/Livewire/Users/Index.php:41-51` |
-| Delete = `#[Renderless] confirm()` question dialog → `delete()` (`$user->delete()`), dispatch `deleted` | `app/Livewire/Users/Delete.php` |
-| Profile updates only `name` + optional confirmed password (`Rules\Password::defaults()`); email is not editable there | `app/Livewire/User/Profile.php:28-62` |
+`NoCacheMiddleware` (`Cache-Control: no-cache/no-store/max-age=0/must-revalidate`, `Pragma`, `Expires`) aliased `nocache` and applied to `/` and guest auth routes; covered by `tests/Feature/Auth/LoginNoCacheTest.php` (`app/Http/Middleware/NoCacheMiddleware.php:17-21`, `routes/web.php:10`, `routes/auth.php:7`).
 
-### Login is rate-limited (5 attempts) and sessions regenerate
+### Unit pluralization (voice speech)
 
-`LoginRequest::ensureIsNotRateLimited` fires `Lockout` and throws `ValidationException` (`auth.throttle`) after 5 attempts on the `lower(email)|ip` throttle key; `authenticate()` hits/clears `RateLimiter` around `Auth::attempt` (`app/Http/Requests/Auth/LoginRequest.php:27-64`). `RegisteredUserController::store` regenerates the session after `Auth::login` (`app/Http/Controllers/Auth/RegisteredUserController.php:38-40`).
-
-### Guest auth pages never cache
-
-`NoCacheMiddleware` sets `Cache-Control: no-cache, no-store, max-age=0, must-revalidate`, `Pragma: no-cache`, `Expires: Sun, 02 Jan 1990 00:00:00 GMT` (`app/Http/Middleware/NoCacheMiddleware.php:16-25`); applied to `/` (`routes/web.php:9`) and the `guest` group (`routes/auth.php:7`); enforced by `tests/Feature/Auth/LoginNoCacheTest.php`.
-
-### Broadcast: every mutation reaches the owner's private channel
-
-`ListItemMutated` implements `ShouldBroadcast` on `PrivateChannel('list.'.$this->userId)` with `{id, product, quantity, finish, action, userId}`; `routes/channels.php` authorizes only `$user->id === $userId` (`app/Events/ListItemMutated.php`, tested in `tests/Feature/Broadcast/ChannelAuthorizationTest.php`).
+`Speech::pluralizeUnit`: quantity 1 keeps singular; `kg`/`g`/`l`/`ml` and units already ending in `s` unchanged; otherwise appends `s` (`app/Services/Alexa/Speech.php:137-152`).
 
 ## Related documents
 
-- [`data_model.md`](data_model.md) — items/users/roles schema and migrations
-- [`api_contracts.md`](api_contracts.md) — routes, wire API, message formats
-- [`architecture.md`](architecture.md) — where components and middleware live
+- [api_contracts.md](api_contracts.md) — envelopes and wire formats for these rules
+- [data_model.md](data_model.md) — items, users, Passport and permission tables
+- [architecture.md](architecture.md) — layering and realtime broadcast flow

@@ -4,66 +4,66 @@
 
 ## AS IS — Current state
 
-All versions from `composer.json` / `package.json`.
-
 ### External services
 
-| Service | Purpose | Wiring |
+| Service | Purpose |
+|---|---|
+| Amazon Alexa voice service | Skill invocation via POST `/api/alexa`; signed requests, cert chain hosted at `s3.amazonaws.com/echo.api/` (`routes/api.php:7-10`, `app/Services/Alexa/RequestVerifier.php`, `config/alexa.php`) |
+| Laravel Reverb (websocket server) | Delivers `ListItemMutated` broadcasts to browsers; run via `php artisan reverb:start` in `composer dev` (`config/reverb.php`, `composer.json:76`) |
+| Passport OAuth2 server (in-process) | Account linking for Alexa; `/oauth/authorize` + `/oauth/token`, keys in `storage/oauth-private.key` / `oauth-public.key` (never document contents) |
+| Database queue | `QUEUE_CONNECTION=database`; `queue:listen --tries=1` in `composer dev` |
+
+### PHP packages — runtime (composer.json:18-28)
+
+| Package | Version | Role |
 |---|---|---|
-| Database (SQLite default; MySQL/MariaDB/PgSQL via Sail) | persistence | `.env.example` `DB_*`, `docker/{mariadb,mysql,pgsql}/` |
-| Database queue | job storage/processing | `QUEUE_CONNECTION=database`, `0001_01_01_000002_create_jobs_table.php`, `composer dev` → `queue:listen --tries=1` |
-| Reverb websockets | real-time `ListItemMutated` broadcast | `laravel/reverb` ^1.15, `config/reverb.php`, `REVERB_*`/`VITE_REVERB_*` in `.env.example`, `BROADCAST_CONNECTION=reverb` |
-| Redis/Memcached (optional) | cache/broadcast backends | `REDIS_*`, `MEMCACHED_HOST` in `.env.example`; not required by code |
-| Mail (SMTP; AWS SES vars present) | mailer | `MAIL_*`, `AWS_*` in `.env.example`; no app mailings coded |
+| laravel/framework | ^12.0 | Core framework |
+| laravel/passport | ^13.15 | OAuth2 server + api guard (`config/auth.php`) |
+| laravel/reverb | ^1.15 | Websocket broadcasting |
+| laravel/tinker | ^2.10.1 | REPL |
+| livewire/livewire | ^3.0.0 | Reactive components |
+| silviolleite/laravelpwa | ^2.0 | PWA service worker (`public/serviceworker.js`) |
+| spatie/laravel-permission | ^6.24 | Roles (`user`, `admin`) |
+| tallstackui/tallstackui | ^2.9.0 | Blade UI components + dialogs |
+
+### PHP packages — dev (composer.json:29-42)
+
+| Package | Version | Role |
+|---|---|---|
+| barryvdh/laravel-debugbar | ^3.15 | Debug bar |
+| fakerphp/faker | ^1.23 | Test data |
+| laradumps/laradumps | ^4.0 | Debug dumps |
+| larastan/larastan | ^3.1 | PHPStan for Laravel, level 5 on `app/` |
+| laravel/breeze | ^2.3 | Auth scaffolding source (starter kit) |
+| laravel/pail | ^1.2.2 | Log tail (`composer dev`) |
+| laravel/pint | ^1.21 | Formatter, preset psr12 (`pint.json`) |
+| laravel/sail | ^1.41 | Docker dev env (`docker-compose.yml`, image `sail-8.3/app`) |
+| mockery/mockery | ^1.6 | Test mocks |
+| nunomaduro/collision | ^8.6 | Error pages |
+| pestphp/pest + pest-plugin-laravel | ^3.7 / ^3.1 | Test runner |
+
+### npm packages (package.json)
+
+Runtime: `@tailwindcss/forms` ^0.5.10, `@tailwindcss/vite` ^4.0.7, `autoprefixer` ^10.4.20, `axios` ^1.7.4, `concurrently` ^9.0.1, `laravel-echo` ^2.6.3, `laravel-vite-plugin` ^1.0, `pusher-js` ^8.6.0, `tailwindcss` ^4.0.7, `vite` ^6.2. Optional platform binaries: `@rollup/rollup-linux-x64-gnu`, `@tailwindcss/oxide-linux-x64-gnu`, `lightningcss-linux-x64-gnu` (`package.json:8-24`).
+
+Scripts: `build` = `vite build`, `dev` = `vite` (`package.json:4-7`).
 
 ### Internal libraries
 
-None — no private/first-party packages; `composer.json` `name` is `tallstackui/starter-kit` (upstream starter-kit identity; the business app is the shopping list).
+None — no private/first-party Composer or npm packages; everything is `App\` application code (`composer.json:44-48`).
 
-### PHP runtime dependencies
+### Shared infrastructure
 
-| Package | Version | Role |
-|---|---|---|
-| `laravel/framework` | ^12.0 | core framework |
-| `livewire/livewire` | ^3.0.0 | reactive component layer — all features are Livewire components |
-| `tallstackui/tallstackui` | ^2.9.0 | UI kit — dialogs/toasts via `Interactions` trait |
-| `laravel/reverb` | ^1.15 | first-party websocket server for broadcast |
-| `spatie/laravel-permission` | ^6.24 | roles (`user`/`admin`), `role:admin` route middleware |
-| `silviolleite/laravelpwa` | ^2.0 | PWA manifest (`config/laravelpwa.php`, `public/serviceworker.js`) |
-| `laravel/tinker` | ^2.10.1 | REPL |
-
-### Dev dependencies (PHP)
-
-| Package | Version | Role |
-|---|---|---|
-| `pestphp/pest` + `pestphp/pest-plugin-laravel` | ^3.7 / ^3.1 | test runner (`tests/`, `phpunit.xml`) |
-| `larastan/larastan` | ^3.1 | PHPStan Laravel-aware analysis (`phpstan.neon`, level 5) |
-| `laravel/pint` | ^1.21 | formatter (`pint.json`, psr12 preset) |
-| `barryvdh/laravel-debugbar` | ^3.15 | debug toolbar |
-| `laradumps/laradumps` | ^4.0 | dump debugging |
-| `laravel/breeze` | ^2.3 | auth scaffolding source (auth blades/controllers) |
-| `laravel/pail` | ^1.2.2 | log tailing in `composer dev` |
-| `laravel/sail` | ^1.41 | Docker dev env (`docker-compose.yml`, `docker/8.0`–`docker/8.4`) |
-| `fakerphp/faker` | ^1.23 | factory/test data |
-| `mockery/mockery` | ^1.6 | test mocks |
-| `nunomaduro/collision` | ^8.6 | CLI error rendering |
-
-### npm dependencies
-
-| Package | Version | Role |
-|---|---|---|
-| `vite` | ^6.2 | asset bundler (`npm run build`) |
-| `laravel-vite-plugin` | ^1.0 | Vite–Laravel integration (inputs `app.css`, `app.js`, `vite.config.js`) |
-| `tailwindcss` + `@tailwindcss/vite` | ^4.0.7 | CSS engine (`vite.config.js` plugin) |
-| `@tailwindcss/forms` | ^0.5.10 | form styling |
-| `laravel-echo` | ^2.6.3 | broadcast client for Reverb |
-| `pusher-js` | ^8.6.0 | protocol client behind echo |
-| `axios` | ^1.7.4 | HTTP client (`resources/js/bootstrap.js`) |
-| `concurrently` | ^9.0.1 | runs the 5 `composer dev` processes |
-| `autoprefixer` | ^10.4.20 | CSS prefixing |
+| Concern | Wiring |
+|---|---|
+| Websockets | Reverb (`REVERB_APP_ID/KEY/SECRET/HOST/PORT/SCHEME` + `REVERB_SERVER_*` env vars, `.env.example`); browser client Laravel Echo + pusher-js (`resources/js/bootstrap.js`) |
+| Queue | Database driver (`QUEUE_CONNECTION=database`) |
+| Cache | Framework cache (`CACHE_STORE`; cert chain 24 h, rate-limiter counters) |
+| Mail/AWS | `MAIL_*`, `AWS_*` env vars present in `.env.example`; no mail sending code observed |
+| PWA | `public/serviceworker.js` + `config/laravelpwa.php` |
 
 ## Related documents
 
-- [`tech_stack.md`](tech_stack.md) — runtime, test runner, lint tooling versions
-- [`architecture.md`](architecture.md) — where each integration is wired
-- [`data_model.md`](data_model.md) — storage schema the dependencies serve
+- [tech_stack.md](tech_stack.md) — runtime versions, commands, lint/analysis tooling
+- [architecture.md](architecture.md) — how these packages compose into layers and flows
+- [api_contracts.md](api_contracts.md) — the surfaces these dependencies expose

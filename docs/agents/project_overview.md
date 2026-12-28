@@ -6,43 +6,42 @@
 
 ### Purpose
 
-Per-user shopping-list web app (pt-BR UI): users register/login, CRUD list items with quantity merging, toggle "finish", clear all/finished items, edit own profile, and admins manage other users — built on Laravel 12 + Livewire 3 + TallStackUI, PWA-installable, with real-time list updates broadcast over Reverb websockets.
+Manage a personal shopping list ("Lista de Compras") from two fronts — a Livewire 3 web UI and an Alexa voice skill — over one shared SQLite-backed item store, kept in sync in real time via Reverb websockets.
 
 ### Business problem
 
-- Duplicate product entries would slip through — `save()` upserts by upper-cased product name per user and merges quantities (`app/Livewire/List/Index.php:74-90`).
-- Accidental deletions would be final — `items` uses `softDeletes()` (`database/migrations/2025_07_10_070548_create_items_table.php:17`).
-- Non-admins could manage other accounts — `/users` is guarded by `role:admin` (`routes/web.php:14`).
-- Stale cached login pages would surface — `NoCacheMiddleware` sets no-cache headers on `/` and guest auth routes (`routes/web.php:9`, `routes/auth.php:7`).
+- One list, two entry points: web form (`app/Livewire/List/Index.php:41-118`) and voice (`app/Http/Controllers/AlexaSkillController.php:21-87`). Without the shared `UpsertItem` merge logic, the same product added twice would create duplicate rows (`app/Services/Items/UpsertItem.php:21-42`).
+- Voice requests arrive from the public internet unauthenticated at the HTTP layer — `VerifyAlexaRequest` validates signature, cert chain, timestamp and applicationId before any business code runs (`app/Http/Middleware/VerifyAlexaRequest.php`, `config/alexa.php`).
+- List edits made on one device must appear on another without reload — `ListItemMutated` broadcasts on private channel `list.{userId}`, frontend Echo calls `$wire.reconcile()` (`app/Events/ListItemMutated.php:9,23-26`, `livewire/list/index.blade.php:67-77`).
+- Alexa account linking needs OAuth the Alexa redirect URIs trust — Passport with skill-scoped client and 60-min tokens (`app/Providers/AppServiceProvider.php:21-30`, `config/alexa.php:54-63`).
+- Stale cached login page breaks logout-then-login flows — `NoCacheMiddleware` aliased `nocache` on `/` and guest auth routes (`routes/web.php:10`, `routes/auth.php:7`, `tests/Feature/Auth/LoginNoCacheTest.php`).
 
 ### Consumers and integrations
 
 | System | Role |
 |---|---|
-| Browser user | Registers, logs in, edits own list and profile (`app/Livewire/List/`, `app/Livewire/User/Profile.php`) |
-| Admin user | CRUD other users + role assignment (`app/Livewire/Users/`) on `/users` |
-| WebSocket client | Receives `ListItemMutated` broadcasts (`laravel-echo` + `pusher-js`, `package.json`) |
-| PWA client | Installs via manifest + service worker (`config/laravelpwa.php`, `public/serviceworker.js`) |
-| Laravel Sail | Docker dev environment (`docker-compose.yml`, `docker/8.0`–`docker/8.4`) |
+| Web browser (authenticated user) | Session-guarded Livewire CRUD at `/dashboard`, `/list`, `/users`, `/user/profile`, `/user/devices` (`routes/web.php:12-22`) |
+| Amazon Alexa voice service | POSTs signed JSON skill requests to `/api/alexa` (`routes/api.php:7-10`) |
+| Passport OAuth (account linking) | Issues `lista:read`/`lista:write` access tokens at `/oauth/authorize` + `/oauth/token` (`app/Providers/AppServiceProvider.php:24-27`) |
+| Reverb websocket server | Delivers `ListItemMutated` broadcasts; started by `composer dev` (`composer.json:74-77`, `routes/channels.php:6`) |
+| Laravel Echo (browser client) | Subscribes `list.{userId}`, triggers `reconcile()` (`resources/js/bootstrap.js`, `livewire/list/index.blade.php:67-77`) |
 
 ### Macro flow
 
-1. `GET /` → `AuthenticatedSessionController::create` behind `nocache` middleware (`routes/web.php:9`).
-2. `POST /login` → `LoginRequest::authenticate()` — rate-limited at 5 attempts on an `email|ip` key, then `Auth::attempt()` (`app/Http/Requests/Auth/LoginRequest.php:27-64`).
-3. `POST /register` → `RegisteredUserController::store` validates, creates `User`, fires `Registered`, logs in, regenerates session, redirects to `dashboard` (`app/Http/Controllers/Auth/RegisteredUserController.php:22-43`).
-4. `GET /dashboard` renders `listBuy` view wrapping `livewire:list.index` (`routes/web.php:12`).
-5. `List\Index::save()` validates (`item required|string`, `quantity required|integer|min:1`), upserts `Item` by upper-cased product per user, merges quantity on an existing row, syncs the in-memory `$items` collection, fires `ListItemMutated`.
-6. `toggle()` flips `finish`; `confirmDelete()` → TallStackUI dialog → `delete()` soft-deletes; `List\Trash::clearAll/clearSelected` soft-delete per user and dispatch `CLEAR::ALL` / `CLEAR::SELECTED` back to `Index`.
-7. Terminal state: `items` rows with `deleted_at` set; user management changes in `users` + Spatie `model_has_roles`.
+1. Web: `GET /` → login (`nocache`) → session auth → `/dashboard`/`/list` → Livewire actions `save`/`toggle`/`delete` mutate `Item`, fire `ListItemMutated` (`app/Livewire/List/Index.php:41-171`).
+2. Voice: Alexa POST `/api/alexa` → `VerifyAlexaRequest` (signature/cert/timestamp/applicationId) → `throttle:alexa` (60/min per token + 1000/min per IP) → `AlexaSkillController` → `TokenResolver` resolves Passport Bearer token to `User`, checks scopes → `IntentDispatcher` routes intent to handler → handler mutates via `UpsertItem`/`Item` and fires `ListItemMutated` (`app/Services/Alexa/IntentDispatcher.php:29-38`).
+3. Realtime: `ListItemMutated` broadcasts on `list.{userId}` → Reverb → browser Echo → `$wire.reconcile()` re-reads the list (`app/Events/ListItemMutated.php:23-26`).
+4. Account linking: Alexa app → `/oauth/authorize` (custom `vendor.passport.authorize` view) → `/oauth/token` (`AccessTokenResponse` adds `scope` to token JSON) → token used as `context.System.user.accessToken` on subsequent skill calls (`app/Providers/AppServiceProvider.php:21-30`, `app/Services/Oauth/AccessTokenResponse.php:13-23`).
+5. Admin: `role:admin` user manages accounts at `/users` (create/update/delete, search, pagination; excludes self) (`routes/web.php:15`, `app/Livewire/Users/Index.php:38-53`).
 
 ### Out of scope
 
-- No JSON/REST API, OpenAPI or GraphQL — view + Livewire routes only (`routes/web.php`, `routes/auth.php`).
-- No scheduled jobs — `routes/console.php` ships only the `inspire` command.
-- No coverage tooling — `phpunit.xml` declares no coverage filter/config.
+- No granular permissions — Spatie roles only, `RoleSeeder` seeds `user` and `admin`, no permissions defined (`database/seeders/RoleSeeder.php:19-23`).
+- No scheduled jobs or queue jobs beyond framework defaults — `routes/console.php` ships only the `inspire` command.
+- No CI workflow files — the gate is `composer ci` (`composer.json:81-86`).
 
 ## Related documents
 
-- [`architecture.md`](architecture.md) — layering, directory layout, integration points
-- [`tech_stack.md`](tech_stack.md) — language, framework, tool versions
-- [`domain_rules.md`](domain_rules.md) — upsert/merge, soft-delete, role rules
+- [architecture.md](architecture.md) — directory layout, layer responsibilities, realtime broadcast flow
+- [api_contracts.md](api_contracts.md) — routes, Alexa request/response envelopes, wire API
+- [domain_rules.md](domain_rules.md) — merge semantics, intent routing, scope and rate-limit rules

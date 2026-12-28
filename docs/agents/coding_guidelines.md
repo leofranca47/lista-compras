@@ -4,56 +4,40 @@
 
 ## AS IS — Current state
 
-### 1. PSR-12 style owned by Laravel Pint
+### 1. PSR-12 code style, gated by `composer ci`
 
-Never hand-format around Pint — run `./vendor/bin/pint`, check with `--test`; both gate `composer ci`.
+Enforced by `pint.json` (preset `psr12`) via `./vendor/bin/pint`; `composer ci` runs Pint test-mode and fails the build on violations (`composer.json:81-86`). No pre-commit hooks, no CI workflow files — the composer script is the only gate.
 
-- Enforcement: `pint.json` = `{"preset": "psr12"}`; `composer.json` `scripts.format` / `scripts.ci`.
+### 2. Static analysis level 5 on `app/`
 
-### 2. PHPStan level 5 on `app/` via larastan
+`phpstan.neon` runs Larastan ^3.1 at level 5 with paths limited to `app/`; enforced by `composer ci`.
 
-Static analysis must pass before merge.
+### 3. All user-facing strings in pt-BR
 
-- Enforcement: `phpstan.neon` — `paths: [app/]`, `level: 5`, includes larastan + nesbot/carbon extension.neon; run by `composer analyse` and `composer ci`.
+Validation messages (`app/Livewire/List/Index.php:186-201`), HTTP error bodies (`'Requisição inválida.'` 400, `'Token inválido ou expirado.'` 401, `'Escopo insuficiente.'` 403, `'Não foi possível processar a requisição.'` 500 — `app/Http/Controllers/AlexaSkillController.php:26,55,63,84`), dialog texts, and every Alexa speech string (`app/Services/Alexa/Speech.php`, e.g. `'Adicionei %d %s de %s à sua lista.'`).
 
-### 3. Features are Livewire 3 components, not controllers
+### 4. Business logic lives in invokable/single-action services, not components
 
-All user-facing behavior lives under `app/Livewire/` (`List/Index`, `List/Trash`, `Users/{Index,Create,Update,Delete}`, `User/Profile`) rendered into `resources/views/livewire/*`; HTTP controllers exist only for auth (`app/Http/Controllers/Auth/`).
+`app/Services/Items/UpsertItem.php` exposes both `handle()` and `__invoke()` (lines 13-62); `app/Services/Alexa/*` are constructor-injected services (`IntentDispatcher.php:13-19`). Livewire components delegate: the create path of `app/Livewire/List/Index.php:41-118` calls `UpsertItem`, keeping merge semantics in one place for web and voice. New Alexa intents get a handler class under `app/Services/Alexa/IntentHandlers/` plus a `match` arm in `IntentDispatcher.php:29-38`.
 
-- Evidence: `routes/web.php` maps `/users`, `/user/profile`, `/list` directly to component classes; `resources/views/listBuy.blade.php` wraps `<livewire:list.index />` in `<x-app-layout>`.
+### 5. Every item mutation broadcasts `ListItemMutated`
 
-### 4. UI feedback goes through TallStackUI `Interactions` — shared helpers in the `Alert` trait
+Web (`app/Livewire/List/Index.php:41-171` — `save`, `toggle`, `delete`) and voice handlers (`IntentHandlers/AdicionarItem.php:52-59`, `MarcarComprado`, `RemoverItem`) all `event(new ListItemMutated(...))` so the other client reconciles via `$wire.reconcile()` (`livewire/list/index.blade.php:67-77`). Observed in all mutation paths; covered by `tests/Feature/Events/ListItemMutatedTest.php` and `tests/Feature/Livewire/List/BroadcastTest.php`.
 
-Dialogs/toasts use `TallStackUi\Traits\Interactions` (`List/Index`, `List/Trash` use it directly); the shared `success/error/warning/info/question` wrappers live in `app/Livewire/Traits/Alert.php` and are consumed by `Users/Create`, `Users/Update`, `Users/Delete`, `User/Profile`. Confirm flows chain `->confirm(...)->cancel(...)->send()`.
+### 6. Destructive actions behind TallStackUI confirm dialogs
 
-- Evidence: `app/Livewire/List/Index.php:155-162` (`confirmDelete`), `app/Livewire/Users/Delete.php:25-32` (`#[Renderless] confirm()`).
+Deletes/clears go through the `Interactions` trait (`app/Livewire/Traits/Alert.php`) question dialog — `List/Index.php:151-171` (delete), `List/Trash.php:27-71` (clearAll/clearSelected); `Livewire/Users/Delete.php:31-40` is a renderless confirm component. Observed convention across all destructive actions.
 
-### 5. Validation in `rules()`/`messages()` methods, pt-BR user-facing copy
+### 7. Never log or expose raw tokens
 
-Component validation is defined in a `rules()` array; messages are hand-written pt-BR. Auth uses FormRequest classes.
+`TokenResolver::mask()` reduces tokens to first 4 chars + length (`app/Services/Alexa/TokenResolver.php:26-39`); controller logs use it (`AlexaSkillController.php:34-41`). Covered by `tests/Feature/Alexa/TokenMaskingTest.php`. Passport keys (`storage/oauth-private.key`) are never versioned or documented.
 
-- Evidence: `app/Livewire/List/Index.php:198-213` — `'item' => 'required|string'`, `'quantity' => 'required|integer|min:1'`, messages `O campo Descrição é obrigatório!`, `A quantidade minima é 1!`; `app/Http/Requests/Auth/LoginRequest.php:19-25`.
+### 8. Behavior changes come with Pest tests mirroring structure
 
-### 6. Every list mutation fires `ListItemMutated`
-
-Create/update/toggle/delete/clear paths all `event(new ListItemMutated(...))` with an `action` string (`created`/`updated`/`toggled`/`deleted`/`cleared`).
-
-- Evidence: `app/Livewire/List/Index.php:60,119,145,168`; `app/Livewire/List/Trash.php:32,61`.
-
-### 7. Tests are Pest closures under `tests/Feature`, Livewire-tested via `Livewire::test`
-
-`tests/Pest.php` applies `Tests\TestCase` + `RefreshDatabase` to the whole `Feature` dir (SQLite default). New Livewire tests mirror `tests/Feature/Livewire/*` using `Livewire::test(...)` and `User::factory()->create()` auth in `beforeEach`.
-
-- Evidence: `tests/Feature/Livewire/List/IndexTest.php:8-17`; `tests/Feature/Livewire/Users/` suite.
-
-### 8. Editor basics pinned by `.editorconfig`
-
-UTF-8, `lf` EOL, 4-space indent, final newline, trimmed trailing whitespace; YAML at 2 spaces; `docker-compose.yml` back to 4; Markdown keeps trailing whitespace.
-
-- Enforcement: `.editorconfig` (`root = true`).
+Tests extend `Tests\TestCase` + `RefreshDatabase` (`tests/Pest.php`); Alexa tests use `tests/Support/AlexaRequestFactory.php` and fixtures in `tests/Fixtures/Alexa/`; HTTP test payload construction goes through factories (`database/factories/{ItemFactory,UserFactory}.php`), not inline arrays. No formal enforcement beyond review + `composer ci`.
 
 ## Related documents
 
-- [`tech_stack.md`](tech_stack.md) — lint/test tool versions
-- [`domain_rules.md`](domain_rules.md) — business rules implemented in the components
-- [`architecture.md`](architecture.md) — where each layer lives
+- [tech_stack.md](tech_stack.md) — lint/analysis tool versions and commands
+- [domain_rules.md](domain_rules.md) — the business rules these guidelines encode
+- [api_contracts.md](api_contracts.md) — wire API and envelope shapes

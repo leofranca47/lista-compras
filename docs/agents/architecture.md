@@ -6,80 +6,101 @@
 
 ### Style
 
-Monolithic server-rendered MVC (Laravel 12 slim bootstrap) where nearly every feature is a Livewire 3 component — `routes/` maps URLs to components/controllers, `app/Livewire/` holds all feature behavior, Blade views render; no HTTP JSON API layer.
+Layered Laravel 12 monolith: Livewire 3 components as web UI layer, a service layer under `app/Services/` (Alexa, Items, Oauth) holding business logic, Eloquent models + SQLite for persistence, and event broadcasting for realtime cross-client sync. Derived from the TallStackUI starter kit (`composer.json:3-5`).
 
 ### Directory layout
 
-```text
+```
 app/
-  Events/ListItemMutated.php        — broadcast event (private channel list.{userId})
-  Http/
-    Controllers/Auth/                — AuthenticatedSessionController, RegisteredUserController
-    Middleware/NoCacheMiddleware.php — no-cache headers (alias 'nocache')
-    Requests/Auth/LoginRequest.php  — rate-limited login form request
-  Livewire/
-    List/                            — Index (list CRUD), Trash (clear-all/selected)
-    Users/                           — Index/Create/Update/Delete (admin CRUD)
-    User/Profile.php                 — self-service profile (name + password)
-    Traits/Alert.php                 — TallStackUI Interactions helpers (success/error/warning/info/question)
-  Models/                            — Item (SoftDeletes), User (HasRoles)
-  View/Components/                   — AppLayout, GuestLayout
-bootstrap/app.php                     — routing (web, commands, channels, health '/up'), aliases 'nocache', 'role'
-database/
-  factories/                          — ItemFactory, UserFactory
-  migrations/                        — users/cache/jobs (0001_*), items, permission tables, delete_users_fake
-  seeders/                            — DatabaseSeeder → RoleSeeder ('user', 'admin')
-routes/{web,auth,channels,console}.php
-resources/views/                      — auth blades, layouts, listBuy, livewire/{list,users,user}
-tests/{Feature/{Auth,Broadcast,Events,Livewire},Unit}
-public/                               — index.php front controller, serviceworker.js (PWA)
-docker/8.0–8.4 + mariadb/mysql/pgsql  — Sail build contexts
+  Events/ListItemMutated.php          # ShouldBroadcast, private channel list.{userId}
+  Http/Controllers/                   # AlexaSkillController + Auth controllers
+  Http/Middleware/                   # NoCacheMiddleware, VerifyAlexaRequest
+  Http/Requests/Auth/LoginRequest.php # login + lockout rate limiting
+  Livewire/List/{Index,Trash}.php     # list CRUD + trash restore/clear
+  Livewire/User/{Profile,ConnectedDevices}.php
+  Livewire/Users/{Index,Create,Update,Delete}.php  # admin user management
+  Livewire/Traits/Alert.php          # TallStackUI dialog helper
+  Models/{Item,User}.php              # Eloquent (SoftDeletes, HasRoles, HasApiTokens)
+  Providers/AppServiceProvider.php    # Passport setup + 'alexa' rate limiter
+  Services/Alexa/                     # IntentDispatcher, RequestVerifier, TokenResolver,
+                                      # AlexaResponse, Speech, IntentHandlers/
+  Services/Items/UpsertItem.php       # shared web+alexa upsert/merge
+  Services/Oauth/AccessTokenResponse.php  # adds 'scope' to Passport token JSON
+  View/Components/                   # AppLayout, GuestLayout
+config/                               # alexa, auth (guard api=passport), livewire, passport,
+                                      # permission, reverb, laravelpwa
+database/migrations/                  # users, cache, jobs, items, permission, oauth_* (Passport)
+database/seeders/RoleSeeder.php       # roles 'user' and 'admin'
+resources/skill/interaction-model.json # Alexa interaction model (8 intents)
+resources/js/                         # app.js, bootstrap.js (Echo + Reverb broadcaster)
+resources/views/                      # auth, layouts, listBuy, livewire/, vendor/passport
+routes/                               # web.php, api.php, auth.php, channels.php, console.php
+tests/                                # Pest; Feature/{Alexa,Auth,Broadcast,Events,Livewire,Oauth,Services},
+                                      # Fixtures/Alexa (certs), Support/AlexaRequestFactory.php
+docs/skill/                           # hand-written Alexa ops docs (alexa-setup, e2e checklist)
+public/serviceworker.js               # PWA service worker (silviolleite/laravelpwa)
 ```
 
 ### Layer responsibilities
 
 | Layer | Owns | Does NOT own |
 |---|---|---|
-| `routes/` | URL → handler mapping, `auth`/`guest`/`role:admin`/`nocache` middleware assignment | Business logic |
-| `app/Http` | Login/register controllers, `LoginRequest` validation + rate limiting, no-cache headers | Feature behavior |
-| `app/Livewire` | All feature behavior: list upsert/merge/toggle/clear, admin user CRUD, profile update, dialog flows, `ListItemMutated` emission | Route definitions |
-| `app/Models` | Eloquent records, `SoftDeletes`, `HasRoles`, fillable/casts | Validation, component state |
-| `resources/views` | Blade templates + layouts (`<x-app-layout>`, `<x-guest-layout>`), `listBuy` wrapper | Logic beyond `@livewire` embeds |
-| `database/` | Migrations, factories, seeders | Runtime logic |
+| Livewire components (`app/Livewire/`) | Form state, validation, TallStackUI dialogs, dispatching/broadcast wiring | Business merge logic (delegates to `UpsertItem`) |
+| HTTP layer (`app/Http/`) | Request parsing, auth/verification middleware, status-code mapping (400/401/403/500) | Intent logic, persistence |
+| Services (`app/Services/`) | Alexa intent routing/handling, request verification, token/scope resolution, item upsert/merge, OAuth token response shape | HTTP responses (return arrays/`Item`), routing |
+| Models (`app/Models/`) | Fillable/casts, SoftDeletes, roles, API tokens | Validation |
+| Events (`app/Events/`) | Broadcast payload + channel | Mutating state |
+| Frontend (`resources/js`, views) | Echo subscription, `reconcile()` on receive, rendering | Data mutation |
 
 ### External integration points
 
 | System | Client/config | Notes |
 |---|---|---|
-| Reverb websockets | `laravel/reverb` ^1.15, `config/reverb.php`, `REVERB_*` + `VITE_REVERB_*` in `.env.example`, `BROADCAST_CONNECTION=reverb` | `ListItemMutated` → private channel `list.{userId}`; `composer dev` runs `php artisan reverb:start` |
-| Database queue | `QUEUE_CONNECTION=database`; `jobs`/`failed_jobs`/`job_batches` tables (`database/migrations/0001_01_01_000002_create_jobs_table.php`) | `composer dev` runs `queue:listen --tries=1`; no worker classes in `app/` |
-| Spatie permissions | `role` alias in `bootstrap/app.php:18` → `\Spatie\Permission\Middleware\RoleMiddleware` | Roles `user`/`admin` seeded by `database/seeders/RoleSeeder.php` |
-| PWA | `config/laravelpwa.php`, `public/serviceworker.js` | Manifest + offline service worker |
-| Database engines | `docker/{mariadb,mysql,pgsql}` build contexts | Default `DB_CONNECTION=sqlite` |
+| Amazon Alexa | `routes/api.php:7-10`, `config/alexa.php` | POST `/api/alexa`; signed requests verified by `VerifyAlexaRequest`; cert chain fetched from `s3.amazonaws.com` allowlist and cached 24 h |
+| Laravel Passport | `config/auth.php` (guard `api`, driver `passport`), `app/Providers/AppServiceProvider.php:21-30` | Account linking; tokens expire 60 min, refresh 10 years; scopes `lista:read`/`lista:write` |
+| Laravel Reverb | `config/reverb.php`, `resources/js/bootstrap.js` | Websocket broadcaster for `ListItemMutated`; `composer dev` runs `reverb:start` (`composer.json:76`) |
+| Spatie Permission | `config/permission.php`, `database/seeders/RoleSeeder.php` | Roles `user`/`admin`; `role:admin` alias in `bootstrap/app.php:19` |
+| PWA | `public/serviceworker.js`, `config/laravelpwa.php` | silviolleite/laravelpwa package |
 
-### Macro flow: login → list mutation → broadcast
+### Macro flow: ListItemMutated realtime sync
 
-```text
-+---------+  GET / (nocache)   +---------------------+  guest?   +------------------+
-| Browser | -----------------> | AuthSessionCtrl     | ---------> | login/register   |
-+---------+                    | ::create -> view     |  authed   | redirect login   |
-                                +---------------------+           +------------------+
-POST /login -> LoginRequest::authenticate()
-  -> RateLimiter (5 attempts, email|ip key) -> Auth::attempt -> session regenerate
-authed -> GET /dashboard (listBuy view) or GET /list
-  -> Livewire List\Index::mount(#[CurrentUser] User) -> fillItensByUser
-save(): validate -> Item::whereProduct(upper)->whereUserId(...)->first()
-  -> not found: Item::create | found: quantity merge (old + new)
-  -> sync $items collection -> event(ListItemMutated)
-toggle()/confirmDelete()->dialog->delete(): flip finish / soft delete (deleted_at)
-Trash::clearAll/clearSelected: soft-delete user items -> dispatch CLEAR::ALL/CLEAR::SELECTED
-  -> List\Index #[On(...)] handlers reset in-memory collection
-ListItemMutated -> ShouldBroadcast -> private 'list.{userId}' -> Reverb -> echo client
-  -> channel auth: routes/channels.php ($user->id === $userId)
+```
+[Web: Livewire save/toggle/delete]        [Alexa: IntentHandler]
+            |                                      |
+            |  both mutate Item via UpsertItem / direct update
+            v                                      v
+        event(ListItemMutated {id, product, quantity, finish, action, userId})
+            |
+            v
+   PrivateChannel('list.{userId}')  (app/Events/ListItemMutated.php:23-26)
+            |
+            v
+      Reverb websocket server  (BROADCAST_CONNECTION=reverb)
+            |
+            v
+   Browser Echo.private(`list.${userId}`)
+   .listen('ListItemMutated', () => $wire.reconcile())
+            |
+            v
+   Livewire re-reads list; both clients converge
+```
+
+### Macro flow: Alexa request path
+
+```
+Alexa cloud --POST /api/alexa (signed JSON)-->
+  VerifyAlexaRequest (signature, cert chain, timestamp ±150s, applicationId)
+    -> throttle:alexa (per-token 60/min sha256 + per-IP 1000/min)
+    -> AlexaSkillController.handle
+         -> JSON body guard (400)
+         -> TokenResolver.resolve (Passport api guard) -> User | 401
+         -> scope check (lista:read [+ lista:write for mutations]) | 403
+         -> IntentDispatcher.match(intent) -> IntentHandler
+         -> AlexaResponse envelope (SSML, pt-BR) -> 200
 ```
 
 ## Related documents
 
-- [`project_overview.md`](project_overview.md) — purpose, consumers, macro flow
-- [`domain_rules.md`](domain_rules.md) — upsert/merge, soft-delete, role-guard rules
-- [`api_contracts.md`](api_contracts.md) — route table, wire API, message formats
+- [api_contracts.md](api_contracts.md) — endpoint table, Alexa envelopes, message payloads
+- [domain_rules.md](domain_rules.md) — merge, intent routing, scope, rate-limit rules
+- [tech_stack.md](tech_stack.md) — runtime, frameworks, tooling versions

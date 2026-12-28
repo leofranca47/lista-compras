@@ -17,12 +17,12 @@
 
 | Command | Purpose |
 |---|---|
-| `npm run build` | Build frontend assets (Vite, `vite build`) |
+| `npm run build` | Build frontend assets (`vite build`) |
 | `./vendor/bin/pest --parallel` | Run test suite (`composer.json` scripts.test) |
-| `./vendor/bin/pint` | Format code (Laravel Pint, `composer.json` scripts.format) |
-| `./vendor/bin/phpstan analyse` | Static analysis (larastan, `composer.json` scripts.analyse) |
-| `./vendor/bin/pint --test && ./vendor/bin/phpstan analyse && ./vendor/bin/pest --parallel` | CI gate (`composer.json` scripts.ci) |
-| `composer dev` | Concurrent dev: server, `queue:listen --tries=1`, pail, vite |
+| `./vendor/bin/pint` | Format code (`composer.json` scripts.format) |
+| `./vendor/bin/phpstan analyse` | Static analysis, Larastan level 5 on `app/` (`composer.json` scripts.analyse) |
+| `composer ci` | CI gate: Pint test-mode + PHPStan + Pest (`composer.json` scripts.ci; no CI workflow files exist) |
+| `composer dev` | Concurrent dev: `artisan serve`, `queue:listen --tries=1`, `pail`, Vite, `reverb:start` |
 | Coverage tool | None found |
 
 ## 2. Code Style & Project Conventions
@@ -30,31 +30,35 @@
 | Rule | Enforcement |
 |---|---|
 | PSR-12 code style | `pint.json` (preset psr12), run via `./vendor/bin/pint` |
-| Static analysis level 5 on `app/` | `phpstan.neon` (larastan) |
-| Editor settings (indentation, EOL) | `.editorconfig` |
-| All features are Livewire 3 components under `app/Livewire/` | Observed convention |
-| TallStackUI dialogs used via `Interactions` trait / `app/Livewire/Traits/Alert.php` | Observed convention |
+| Static analysis level 5 on `app/` | `phpstan.neon` (Larastan ^3.1) |
+| Editor settings | `.editorconfig` |
+| All web features are Livewire 3 components under `app/Livewire/` | Observed convention |
+| Alexa skill logic lives in service classes: `app/Services/Alexa/` (IntentDispatcher, RequestVerifier, TokenResolver, AlexaResponse, Speech, IntentHandlers/), `app/Services/Oauth/`, `app/Services/Items/UpsertItem` (shared web+alexa upsert/merge) | Observed convention |
+| Alexa HTTP surface: `POST /api/alexa` → `AlexaSkillController`, `VerifyAlexaRequest` middleware, `throttle:alexa` rate limiter (per-token 60/min + per-IP 1000/min, `config/alexa.php`) | `routes/api.php`, `app/Providers/AppServiceProvider.php` |
+| Web auth via session guard; Alexa/API auth via Passport (`config/auth.php` guard `api` driver `passport`, `HasApiTokens` on `User`) | `config/auth.php`, `app/Models/User.php` |
+| Realtime: `ListItemMutated` event broadcasts on private channel `list.{userId}`; frontend Laravel Echo + Reverb, `reconcile()` on receive | `app/Events/ListItemMutated.php`, `routes/channels.php`, `resources/js/bootstrap.js` |
 | Spatie roles (`user`, `admin`) seeded by `RoleSeeder`; `role:admin` on `/users` | `routes/web.php`, `database/seeders/RoleSeeder.php` |
-| Validation messages in pt-BR | `app/Livewire/List/Index.php` |
+| All user-facing strings (validation, dialogs, Alexa speech) in pt-BR | Observed convention |
 | Soft deletes on items, restore via `app/Livewire/List/Trash.php` | `app/Models/Item.php` |
+| TallStackUI dialogs via `Interactions` trait / `app/Livewire/Traits/Alert.php` | Observed convention |
 
 See [docs/agents/coding_guidelines.md](docs/agents/coding_guidelines.md).
 
 ## 3. Agent Communication & Behavioral Guidelines
 
 - State decisions and evidence; mark unknowns as `UNKNOWN`.
-- All behavior changes come with a Pest test under `tests/Feature/` mirroring the existing structure.
+- All behavior changes come with a Pest test under `tests/Feature/` mirroring existing structure (Alexa tests in `tests/Feature/Alexa/`, fixtures in `tests/Fixtures/Alexa/`, request factory `tests/Support/AlexaRequestFactory.php`).
 - Prefer minimal, surgical edits over refactors.
 
 ### Never in this repository
 
-- Never merge code that fails `./vendor/bin/pint --test`, `./vendor/bin/phpstan analyse`, or `./vendor/bin/pest --parallel` — all three gate `composer.json` scripts.ci.
+- Never merge code that fails the `composer ci` gate — Pint test-mode, PHPStan, and Pest must all pass.
 - Never edit `docs/agents/*.md` — owned by the ai-context-docs pipeline, regenerated from source.
-- Never use `Testing\withFaker` or factories outside `database/factories/` conventions — tests rely on `RefreshDatabase` (tests/Pest.php) against the default SQLite connection.
+- Never document or expose contents of `storage/oauth-private.key` / `oauth-public.key` (Passport keys) or `.env` values.
 
 ## 4. Setup, Troubleshooting and Tips
 
-Prerequisites: PHP ^8.2 (Sail image `sail-8.3/app`), Composer, npm, Docker (optional, Laravel Sail via `docker-compose.yml`).
+Prerequisites: PHP ^8.2 (Sail image `sail-8.3/app` via `docker-compose.yml`), Composer, npm; Node/Vite for assets; SQLite default dev DB (`database/database.sqlite`).
 
 ```sh
 composer install
@@ -63,21 +67,30 @@ cp .env.example .env
 php artisan key:generate
 php artisan migrate
 php artisan db:seed   # RoleSeeder creates 'user' and 'admin'
+php artisan passport:keys   # if storage/oauth-*.key absent
 npm run build
 ```
+
+Alexa skill env: `ALEXA_SKILL_APPLICATION_ID`, `ALEXA_SKILL_CLIENT_NAME`, `ALEXA_SKILL_CLIENT_ID`, `ALEXA_SKILL_CLIENT_SECRET`, `ALEXA_SKILL_REDIRECT_URI_*` (.env.example); `ALEXA_RATE_LIMIT_PER_TOKEN` / `ALEXA_RATE_LIMIT_PER_IP` read by `config/alexa.php` via env() defaults 60/1000 but not in .env.example.
 
 | Symptom | Check |
 |---|---|
 | Login page shows stale cached data | `NoCacheMiddleware` (alias `nocache`) must stay registered in `bootstrap/app.php` and applied to guest auth routes; covered by `tests/Feature/Auth/LoginNoCacheTest.php` |
-| Stray `testing_test_2..6` SQLite files at repo root | Test artifacts, not referenced in code; do not commit new ones |
-| Jobs not processing | `QUEUE_CONNECTION=database` (.env.example); `composer dev` runs `queue:listen --tries=1` |
-| Frontend changes missing | Run `npm run build` (Vite) or `composer dev` for hot reload on VITE_PORT/5173 |
+| Realtime list updates not reaching browser | `BROADCAST_CONNECTION`, `REVERB_*` env vars set; `composer dev` runs `reverb:start`; Echo listens on private `list.{userId}` (`livewire/list/index.blade.php`) |
+| Alexa requests rejected | `VerifyAlexaRequest` validates signature/cert chain (certs cached `alexa.certificate.cache_ttl_hours`); `tests/Fixtures/Alexa/` holds test certs; `tests/Feature/Alexa/RequestVerificationTest.php` |
+| Alexa requests rate-limited | `throttle:alexa` limiter: 60/min per sha256 token + 1000/min per IP (`app/Providers/AppServiceProvider.php`) |
+| Alexa auth fails | Passport guard `api` (`config/auth.php`); token resolution via `app/Services/Alexa/TokenResolver.php`; see `docs/skill/alexa-setup.md` |
+| Jobs not processing | `QUEUE_CONNECTION=database`; `composer dev` runs `queue:listen --tries=1` |
+| Frontend changes missing | Run `npm run build` (Vite) or `composer dev` |
+| Stray `testing_test_*.sqlite` files at repo root | Test artifacts, not referenced in code; do not commit new ones |
 
 ## 5. References
 
 | Doc | Purpose |
 |---|---|
-| [README.md](README.md) | Starter kit intro: Laravel 12, Livewire v3.x, TallStackUI v2 |
+| [README.md](README.md) | Starter-kit intro: Laravel 12, Livewire 3, TallStackUI 2 |
+| [docs/skill/alexa-setup.md](docs/skill/alexa-setup.md) | Hand-written Alexa skill setup ops doc |
+| [docs/skill/alexa-e2e-checklist.md](docs/skill/alexa-e2e-checklist.md) | Hand-written Alexa end-to-end checklist |
 
 ## 6. Agent Documentation
 
@@ -88,7 +101,7 @@ npm run build
 | docs/agents/tech_stack.md | Runtime, frameworks, test and command stack |
 | docs/agents/coding_guidelines.md | Code style rules and conventions |
 | docs/agents/domain_rules.md | Shopping-list domain behavior rules |
-| docs/agents/api_contracts.md | Routes, auth payloads, Livewire wire API |
+| docs/agents/api_contracts.md | Routes, auth payloads, Livewire wire API, Alexa intents |
 | docs/agents/data_model.md | Entities, migrations, storage |
 | docs/agents/dependencies.md | PHP and npm dependency index |
 

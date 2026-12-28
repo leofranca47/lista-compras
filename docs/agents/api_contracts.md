@@ -6,71 +6,89 @@
 
 ### HTTP endpoints
 
-No JSON/REST API, no OpenAPI/GraphQL — the surface is server-rendered Blade + Livewire routes defined in `routes/web.php` and `routes/auth.php`, wired by `bootstrap/app.php` (`web`, `commands`, `channels`, `health: '/up'`).
-
-#### Route index
-
-| Method | Path | Auth | Handler | Notes |
+| Method | Path | Auth / middleware | Handler | Responses |
 |---|---|---|---|---|
-| GET | `/` | none + `nocache` | `AuthenticatedSessionController::create` | `routes/web.php:9` |
-| GET | `/dashboard` | `auth` | view `listBuy` | wraps `livewire:list.index` (`routes/web.php:12`) |
-| GET | `/users` | `auth` + `role:admin` | `App\Livewire\Users\Index` | paginated admin table |
-| GET | `/user/profile` | `auth` | `App\Livewire\User\Profile` | name + password |
-| GET | `/list` | `auth` | `App\Livewire\List\Index` | shopping-list CRUD |
-| GET/POST | `/register` | `guest` + `nocache` | `RegisteredUserController::create/store` | `routes/auth.php:8-10` |
-| GET/POST | `/login` | `guest` + `nocache` | `AuthenticatedSessionController::create/store` | `routes/auth.php:12-14` |
-| POST | `/logout` | `auth` | `AuthenticatedSessionController::destroy` | `routes/auth.php:17` |
-| GET | `/up` | none | Laravel health route | `bootstrap/app.php:12` |
+| GET | `/` | guest + `nocache` | `AuthenticatedSessionController::create` | login view |
+| GET/POST | `/register`, `/login` (auth.php) | guest + `nocache` | Auth controllers | register/login views |
+| POST | `/logout` (auth.php) | auth session | `AuthenticatedSessionController::destroy` | redirect |
+| GET | `/dashboard` | auth | view `listBuy` | dashboard |
+| GET | `/list` | auth | `Livewire\List\Index` | list CRUD |
+| GET | `/users` | auth + `role:admin` | `Livewire\Users\Index` | admin user table (`routes/web.php:15`) |
+| GET | `/user/profile` | auth | `Livewire\User\Profile` | profile form |
+| GET | `/user/devices` | auth | `Livewire\User\ConnectedDevices` | Alexa tokens |
+| POST | `/api/alexa` | `VerifyAlexaRequest` + `throttle:alexa` (default `throttle:api` removed) | `AlexaSkillController::handle` (`routes/api.php:7-10`) | 200 envelope, 400/401/403/500 JSON, 429 on limiter |
+| GET/POST | `/oauth/authorize`, `/oauth/token` (+ other Passport routes) | Passport | laravel/passport | authorize view `vendor.passport.authorize`; token JSON |
 
-#### Auth payloads
+Broadcast channel authorization: `Broadcast::channel('list.{userId}', fn (User $user, int $userId) => $user->id === $userId)` (`routes/channels.php:6`).
 
-Login form request (`app/Http/Requests/Auth/LoginRequest.php:19-25`):
+### POST /api/alexa — request envelope
 
-```json
-{
-  "email": "user@example.com",
-  "password": "password",
-  "remember": true
-}
-```
-
-Register (`app/Http/Controllers/Auth/RegisteredUserController.php:24-28`): `name` required string max 255, `email` required lowercase unique on `users`, `password` required confirmed + `Rules\Password::defaults()`; success → `Registered` event → `Auth::login` → session regenerate → redirect `dashboard`.
-
-Error cases: failed credentials → `ValidationException` with `auth.failed` on `email`; 5 failed attempts on the `email|ip` throttle key → `Lockout` event + `auth.throttle` message (`LoginRequest::ensureIsNotRateLimited`, `app/Http/Requests/Auth/LoginRequest.php:42-58`). Failures surface as redirect-back validation errors, not JSON.
-
-#### Livewire component actions (public wire API)
-
-| Component | Action | Effect |
-|---|---|---|
-| `List\Index` | `save()` | validate → upsert/merge `Item` → sync collection (`domain_rules.md`) |
-| `List\Index` | `toggle(Item)` | flip `finish` on row + collection |
-| `List\Index` | `edit(Item)` / `confirmDelete(Item)` → `delete(Item)` | fill form / dialog → soft delete |
-| `List\Index` | `reconcile()` | refill `$items` from DB for the user |
-| `List\Index` | `#[On('CLEAR::ALL')]` / `#[On('CLEAR::SELECTED')]` | reset collection / drop finished entries |
-| `List\Trash` | `confirmClearAll` / `confirmClearSelected` → `clearAll` / `clearSelected` | dialog → soft-delete user items (all / finished) → dispatch events |
-| `Users\Create` | `save()` | create user + `assignRole($role)` |
-| `Users\Update` | `#[On('load::user')] load(User)` / `save()` | fill modal / update + `syncRoles` |
-| `Users\Delete` | `#[Renderless] confirm()` → `delete()` | dialog → delete user, dispatch `deleted` |
-| `User\Profile` | `save()` | update name / optional password, dispatch `updated` |
-
-Item state pushed into `List\Index::$items` (from `setItem()`, `app/Livewire/List/Index.php:232-240`; product upper-cased by `save()`, quantity from `ItemFactory` `randomNumber()`):
+Signed JSON body; `Signature` + `SignatureCertChainUrl` headers verified by `VerifyAlexaRequest`. Shape from `tests/Support/AlexaRequestFactory.php:17-70`:
 
 ```json
 {
-  "id": 12,
-  "item": "ARROZ - 3",
-  "quantity": 3,
-  "finish": false
+  "version": "1.0",
+  "session": { "new": false, "sessionId": "amzn1.echo-api.session.test", "application": { "applicationId": "amzn1.ask.skill.test" }, "user": { "userId": "amzn1.ask.account.test" } },
+  "context": { "System": { "application": { "applicationId": "amzn1.ask.skill.test" }, "user": { "userId": "amzn1.ask.account.test", "accessToken": "token-valid" }, "apiEndpoint": "https://api.amazonalexa.com" } },
+  "request": {
+    "type": "IntentRequest",
+    "requestId": "amzn1.echo-api.request.test",
+    "timestamp": "2026-12-28T00:00:00Z",
+    "locale": "pt-BR",
+    "intent": { "name": "AdicionarItemIntent", "slots": { "item": { "name": "item", "value": "arroz", "confirmationStatus": "NONE" }, "quantidade": { "name": "quantidade", "value": "2", "confirmationStatus": "NONE" }, "unidade": { "name": "unidade", "value": "pacotes", "confirmationStatus": "NONE" } } }
+  }
 }
 ```
 
-### Message formats (async)
+Request routing (`app/Http/Controllers/AlexaSkillController.php:21-87`): `SessionEndedRequest` → `AlexaResponse::sessionEnded()`; missing token → `linkAccount` card; invalid/expired token → `{"message": "Token inválido ou expirado."}` 401; insufficient scope → `{"message": "Escopo insuficiente."}` 403; `LaunchRequest` → welcome; `IntentRequest` → `IntentDispatcher`; other → fallback; any `Throwable` → `{"message": "Não foi possível processar a requisição."}` 500. Non-JSON body → `{"message": "Requisição inválida."}` 400.
 
-- Broadcast: `ListItemMutated` → `ShouldBroadcast` on private channel `list.{userId}`, payload `{id, product, quantity, finish, action, userId}`, `action` ∈ `created|updated|toggled|deleted|cleared` (`app/Events/ListItemMutated.php`); transport `BROADCAST_CONNECTION=reverb` (`.env.example`), client side `laravel-echo` + `pusher-js` with `VITE_REVERB_*` keys. Channel auth: `routes/channels.php` owner check, tested by `tests/Feature/Broadcast/ChannelAuthorizationTest.php`.
-- Queue: `QUEUE_CONNECTION=database`; `jobs`, `failed_jobs`, `job_batches` tables exist (`database/migrations/0001_01_01_000002_create_jobs_table.php`) but no application job classes are defined in `app/` — `composer dev` runs `queue:listen --tries=1`. No retry/DLQ policy beyond `--tries=1` + `failed_jobs` retention.
+### POST /api/alexa — response envelope
+
+Built by `app/Services/Alexa/AlexaResponse.php:11-36` (SSML, escaped, pt-BR speech from `app/Services/Alexa/Speech.php`):
+
+```json
+{
+  "version": "1.0",
+  "response": {
+    "outputSpeech": { "type": "SSML", "ssml": "<speak>Adicionei 2 pacotes de ARROZ à sua lista.</speak>" },
+    "shouldEndSession": false
+  }
+}
+```
+
+Error cards: `{"type": "LinkAccount"}` for unlinked accounts; `Simple` cards via `AlexaResponse::simpleCard`. `sessionEnded` returns `{"version": "1.0", "response": {"shouldEndSession": true}}` (`AlexaResponse.php:109-117`).
+
+### OAuth token response
+
+`app/Services/Oauth/AccessTokenResponse.php:13-23` extends Passport's `BearerTokenResponse` and appends granted scopes to the token JSON:
+
+```json
+{
+  "token_type": "Bearer",
+  "expires_in": 3600,
+  "access_token": "...",
+  "refresh_token": "...",
+  "scope": "lista:read lista:write"
+}
+```
+
+### Livewire wire API
+
+| Component | Actions / events |
+|---|---|
+| `List\Index` | `save`, `toggle`, `confirmDelete`, `delete`, `edit`, `reconcile`; listens `CLEAR::ALL`, `CLEAR::SELECTED` (`app/Livewire/List/Index.php:41-184`) |
+| `List\Trash` | `confirmClearAll`, `clearAll`, `confirmClearSelected`, `clearSelected` (`app/Livewire/List/Trash.php:27-71`) |
+| `Users\Index/Create/Update/Delete` | `save`, `load`, `delete`, `confirm` (renderless) |
+| `User\Profile` / `User\ConnectedDevices` | `save`; `confirmRevoke`, `revoke` |
+
+### Message formats
+
+- **Realtime broadcast** — `ListItemMutated` on private channel `list.{userId}`, payload `{id, product, quantity, finish, action, userId}` with `action ∈ {created, updated, toggled, deleted, cleared}` (`app/Events/ListItemMutated.php:13-26`); consumer: `Echo.private('list.'+userId).listen('ListItemMutated', () => $wire.reconcile())` (`livewire/list/index.blade.php:67-77`). Covered by `tests/Feature/Events/ListItemMutatedTest.php`, `tests/Feature/Broadcast/ChannelAuthorizationTest.php`.
+- **Alexa request verification** — headers `Signature` (base64 RSA SHA256/SHA1 over raw body) + `SignatureCertChainUrl` (HTTPS, port 443, `s3.amazonaws.com` host, `/echo.api/` path prefix); timestamp ±150 s; applicationId `hash_equals` (`app/Services/Alexa/RequestVerifier.php`, `config/alexa.php`). Rate limit: 60/min per sha256 token + 1000/min per IP (`app/Providers/AppServiceProvider.php:32-49`).
+- **Queues** — `QUEUE_CONNECTION=database` (`.env.example`); `composer dev` runs `queue:listen --tries=1`; no custom jobs, no cron beyond `routes/console.php` `inspire`.
 
 ## Related documents
 
-- [`domain_rules.md`](domain_rules.md) — upsert/merge/toggle/clear semantics
-- [`data_model.md`](data_model.md) — `items`, `users`, permission tables
-- [`architecture.md`](architecture.md) — middleware aliases and route wiring
+- [domain_rules.md](domain_rules.md) — intent routing, scopes, merge semantics behind these contracts
+- [architecture.md](architecture.md) — request and broadcast macro flows
+- [data_model.md](data_model.md) — entities backing these endpoints

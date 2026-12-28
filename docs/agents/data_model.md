@@ -6,47 +6,60 @@
 
 ### Entities
 
-#### `Item` (`app/Models/Item.php`, table `items`)
+**Item** (`app/Models/Item.php`) — one row per (user, normalized product); soft deletes.
 
-| Column | Type | Notes |
+| Attribute | Type | Notes |
 |---|---|---|
-| `id` | bigIncrements, PK | `database/migrations/2025_07_10_070548_create_items_table.php:11` |
-| `product` | string | upper-cased before write (`mb_strtoupper` in `List\Index::save`) |
-| `quantity` | integer | merged additively on duplicate product |
-| `finish` | boolean, default `false` | toggled; drives "clear selected" |
-| `user_id` | unsignedBigInteger, FK → `users.id` | ownership scope |
-| `deleted_at` | timestamp, nullable | `softDeletes()` |
-| `created_at`/`updated_at` | timestamps | |
+| `product` | string | Uppercased via `mb_strtoupper(trim())` (`app/Services/Items/UpsertItem.php:21`) |
+| `quantity` | int | `max(1, q)` on create; incremented on merge (`UpsertItem.php:32,40`) |
+| `finish` | bool, default false | Purchase mark (`2025_07_10_070548_create_items_table.php`) |
+| `user_id` | FK → users | Ownership scoping on every query |
+| `source` | string, default `'web'` | `'web' \| 'alexa'` (`2026_12_28_000001_add_source_and_original_text_to_items_table.php`) |
+| `original_text` | nullable string | Raw voice input (`originalText`) |
+| `unit` | nullable string | Voice unit slot (`2026_12_28_000002_add_unit_to_items_table.php`) |
+| timestamps + `deleted_at` | — | `SoftDeletes` (`app/Models/Item.php:11`) |
 
-- Fillable: `product`, `quantity`, `user_id`, `finish`; traits `SoftDeletes`, `HasFactory` (`app/Models/Item.php:9-19`).
-- Invariant enforced in code, not schema: one row per (upper-cased product, user) — maintained by `List\Index::save()`'s find-then-create/merge branch; no unique index in the migration.
-- Factory: `database/factories/ItemFactory.php` — `product: word()`, `quantity: randomNumber()`.
+Fillable: `product, quantity, user_id, finish, source, original_text, unit` (`app/Models/Item.php:14-22`). Invariants: uniqueness enforced by application-level upsert lookup (`UpsertItem.php:23-27`), not a DB unique index; quantity never below 1.
 
-#### `User` (`app/Models/User.php`, table `users` — Laravel default `0001_01_01_000000` migration)
+**User** (`app/Models/User.php`) — authenticatable, no soft deletes (admin delete is hard, `app/Livewire/Users/Delete.php:31-40`).
 
-| Column | Type | Notes |
+| Attribute | Type | Notes |
 |---|---|---|
-| `name`, `email`, `password` | string | fillable; `password` cast `hashed` |
-| `email_verified_at` | datetime | set to `now()` on admin-created users (`Users/Create::save`) |
-| `remember_token` | string | hidden with `password` |
+| `name`, `email`, `password` | fillable | `password` cast `hashed`, hidden with `remember_token` (`User.php:29-45`) |
+| `email_verified_at` | datetime | Set to now on admin create (`app/Livewire/Users/Create.php:48-70`) |
+| roles | Spatie `HasRoles` | `user` / `admin` (`database/seeders/RoleSeeder.php:19-23`) |
+| api tokens | Passport `HasApiTokens` | Implements `OAuthenticatable` (`User.php:9,22-27`) |
 
-- Traits: `HasFactory`, `Notifiable`, `HasRoles` (Spatie) (`app/Models/User.php:20-24`).
-- Factory: `database/factories/UserFactory.php` — unique safe email, `email_verified_at: now()`, shared `Hash::make('password')`, `unverified()` state.
+**Passport OAuth tables** (`database/migrations/2026_12_28_1359{24-28}_*.php`): `oauth_auth_codes`, `oauth_access_tokens`, `oauth_refresh_tokens`, `oauth_clients`, `oauth_device_codes`. Access tokens expire 60 min, refresh 10 years (`app/Providers/AppServiceProvider.php:29-30`); token JSON carries `scope` (`app/Services/Oauth/AccessTokenResponse.php:13-23`).
 
-#### Spatie permission tables
+**Spatie permission tables** (`2026_02_09_105816_create_permission_tables.php`): roles, permissions, model_has_roles/permissions, role_has_permissions. Only roles are used; no permissions seeded.
 
-`roles`, `permissions`, `model_has_permissions`, `model_has_roles`, `role_has_permissions` from `database/migrations/2026_02_09_105816_create_permission_tables.php` (guard-aware, team columns only when `permission.teams`); `RoleSeeder` creates exactly roles `user` and `admin`, no permissions. `database/migrations/2026_02_09_120512_delete_users_fake.php` is a data-cleanup migration.
+**Framework tables**: `users` (`0001_01_01_000000`), `cache` (`0001_01_01_000001`), `jobs` (`0001_01_01_000002`). A `2026_02_09_120512_delete_users_fake.php` migration removes seeded fake users.
+
+### Relationships
+
+- `User` 1—N `Item` (via `user_id`; queries always `whereUserId`) (`UpsertItem.php:23-25`).
+- `User` 1—N Passport tokens (access tokens filtered to Alexa skill client in `app/Livewire/User/ConnectedDevices.php:38-72`).
+- `User` N—N roles (Spatie pivot).
+
+### Cache
+
+- Alexa cert chain cached 24 h (`alexa.certificate.cache_ttl_hours`, `app/Services/Alexa/RequestVerifier.php`, `config/alexa.php:38-41`).
+- Rate limiter counters via `RateLimiter::for('alexa')` keys `token:{sha256}` / `anonymous:{ip}` / `ip:{ip}` (`app/Providers/AppServiceProvider.php:32-49`).
+- Framework cache table + `CACHE_STORE`; login pages explicitly non-cacheable (`NoCacheMiddleware`).
 
 ### Storage
 
-- Engine: SQLite default (`DB_CONNECTION=sqlite`, `.env.example`); MySQL/MariaDB/PgSQL available via `docker/` Sail contexts; `SESSION_DRIVER=database`, `CACHE_STORE=file` defaults.
-- Schema location: `database/migrations/` — framework defaults (`users`, `cache`, `jobs`), then `items`, permission tables, `delete_users_fake`.
-- Migration tool: Laravel migrations (`php artisan migrate`; `post-create-project-cmd` in `composer.json` runs `migrate --graceful` + `db:seed`).
-- Cache/in-memory: framework `cache` table migration exists (`0001_01_01_000001`); sessions live in the database by `SESSION_DRIVER`; no custom cache layer in `app/`.
-- Stray files `testing_test_2`…`testing_test_6` (SQLite DBs) sit at the repo root; nothing in code references them — test artifacts, do not commit.
+| Concern | Detail |
+|---|---|
+| Engine | SQLite, default dev DB `database/database.sqlite` (`DB_CONNECTION` in `.env.example`; Sail `docker-compose.yml`) |
+| Schema location | `database/migrations/` (13 migrations, listed above) |
+| Migration tool | Laravel migrations (`php artisan migrate`) |
+| Seeders | `DatabaseSeeder`, `RoleSeeder` (roles `user`, `admin`) |
+| Factories | `database/factories/{ItemFactory,UserFactory}.php` — test data via `RefreshDatabase` against SQLite |
 
 ## Related documents
 
-- [`domain_rules.md`](domain_rules.md) — ownership scoping and merge semantics
-- [`api_contracts.md`](api_contracts.md) — routes that mutate these tables
-- [`dependencies.md`](dependencies.md) — Spatie/laravel-permission and related packages
+- [domain_rules.md](domain_rules.md) — merge semantics and lifecycle rules over these entities
+- [api_contracts.md](api_contracts.md) — endpoints and payloads that read/write these tables
+- [dependencies.md](dependencies.md) — Passport, Spatie and Reverb package wiring
