@@ -104,6 +104,31 @@ class Speech
         return sprintf('Na sua lista você tem: %s.', implode(', ', $parts));
     }
 
+    public static function missingItemToRemove(): string
+    {
+        return 'Qual item você quer remover? Diga, por exemplo, remover arroz.';
+    }
+
+    public static function missingItemToMark(): string
+    {
+        return 'Qual item você quer marcar como comprado? Diga, por exemplo, marcar arroz como comprado.';
+    }
+
+    public static function itemRemoved(string $item): string
+    {
+        return sprintf('Removi %s da sua lista.', $item);
+    }
+
+    public static function itemAlreadyPurchased(string $item): string
+    {
+        return sprintf('%s já está marcado como comprado na sua lista.', $item);
+    }
+
+    public static function itemMarkedAsPurchased(string $item): string
+    {
+        return sprintf('Marquei %s como comprado na sua lista.', $item);
+    }
+
     public static function itemNotFound(string $item): string
     {
         return sprintf('Não encontrei %s na sua lista.', $item);

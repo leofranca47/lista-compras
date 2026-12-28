@@ -5,5 +5,6 @@ use App\Http\Middleware\VerifyAlexaRequest;
 use Illuminate\Support\Facades\Route;
 
 Route::post('/alexa', [AlexaSkillController::class, 'handle'])
-    ->middleware(VerifyAlexaRequest::class)
+    ->withoutMiddleware('throttle:api')
+    ->middleware([VerifyAlexaRequest::class, 'throttle:alexa'])
     ->name('api.alexa');

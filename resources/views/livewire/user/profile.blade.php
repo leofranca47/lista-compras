@@ -35,4 +35,16 @@
             </x-button>
         </x-slot:footer>
     </x-card>
+
+    <x-card>
+        <x-slot:header>
+            Dispositivos conectados / Alexa
+        </x-slot:header>
+        <p class="mb-2">
+            Gerencie os dispositivos que têm acesso à sua lista de compras.
+        </p>
+        <a href="{{ route('user.devices') }}" wire:navigate class="underline">
+            Gerenciar dispositivos conectados
+        </a>
+    </x-card>
 </div>

@@ -18,5 +18,6 @@ class Item extends Model
         'finish',
         'source',
         'original_text',
+        'unit',
     ];
 }

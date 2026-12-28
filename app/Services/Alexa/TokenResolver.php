@@ -5,6 +5,7 @@ namespace App\Services\Alexa;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
 use Laravel\Passport\Guards\TokenGuard;
 
 class TokenResolver
@@ -22,15 +23,34 @@ class TokenResolver
         'MarcarCompradoIntent',
     ];
 
+    public static function mask(?string $accessToken): string
+    {
+        if ($accessToken === null || trim($accessToken) === '') {
+            return '(ausente)';
+        }
+
+        $length = strlen($accessToken);
+
+        if ($length <= 4) {
+            return sprintf('****(len %d)', $length);
+        }
+
+        return sprintf('%s…(len %d)', substr($accessToken, 0, 4), $length);
+    }
+
     public function resolve(?string $accessToken): ?User
     {
         if ($accessToken === null || trim($accessToken) === '') {
             return null;
         }
 
+        $maskedToken = self::mask($accessToken);
+
         $guard = Auth::guard('api');
 
         if (! $guard instanceof TokenGuard) {
+            Log::warning(sprintf('Alexa token resolution failed. access_token=%s reason=guard', $maskedToken));
+
             return null;
         }
 
@@ -56,7 +76,13 @@ class TokenResolver
             $guard->forgetUser();
         }
 
-        return $user instanceof User ? $user : null;
+        if (! $user instanceof User) {
+            Log::warning(sprintf('Alexa token resolution failed. access_token=%s reason=invalid_token', $maskedToken));
+
+            return null;
+        }
+
+        return $user;
     }
 
     /**

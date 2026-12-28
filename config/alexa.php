@@ -67,4 +67,19 @@ return [
         'lista:write',
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Rate limit (RNF-03)
+    |--------------------------------------------------------------------------
+    |
+    | Limite duplo do endpoint POST /api/alexa: por token/usuário (fluxo de voz)
+    | e por IP como guarda anti-DoS (IPs de egress da Amazon são compartilhados).
+    |
+    */
+
+    'rate_limit' => [
+        'per_token' => (int) env('ALEXA_RATE_LIMIT_PER_TOKEN', 60),
+        'per_ip' => (int) env('ALEXA_RATE_LIMIT_PER_IP', 1000),
+    ],
+
 ];
