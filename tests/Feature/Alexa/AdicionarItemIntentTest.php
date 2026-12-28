@@ -16,7 +16,7 @@ beforeEach(function () {
     AlexaRequestFactory::fakeCertificateChain();
 });
 
-it('creates a new item for the token owner with voice metadata and confirmation speech', function () {
+it('creates a new item from a single digit slot with extracted quantity and unit', function () {
     Event::fake([ListItemMutated::class]);
 
     $owner = User::factory()->create();
@@ -24,8 +24,7 @@ it('creates a new item for the token owner with voice metadata and confirmation 
     Passport::actingAs($owner, ['lista:read', 'lista:write']);
 
     $payload = AlexaRequestFactory::intentPayload('AdicionarItemIntent', [
-        'item' => AlexaRequestFactory::slot('item', 'arroz'),
-        'quantidade' => AlexaRequestFactory::slot('quantidade', '2'),
+        'item' => AlexaRequestFactory::slot('item', '2 pacotes de arroz'),
     ]);
 
     $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
@@ -37,14 +36,17 @@ it('creates a new item for the token owner with voice metadata and confirmation 
     $speech = (string) $response->json('response.outputSpeech.ssml');
 
     expect($speech)->toContain('arroz')
-        ->and($speech)->toContain('2');
+        ->and($speech)->toContain('2')
+        ->and($speech)->toContain('pacotes')
+        ->and($speech)->toContain('à sua lista');
 
     $item = Item::whereUserId($owner->id)->firstOrFail();
 
     expect($item->product)->toBe('ARROZ')
         ->and($item->quantity)->toBe(2)
+        ->and($item->unit)->toBe('pacote')
         ->and($item->source)->toBe('alexa')
-        ->and($item->original_text)->toBe('arroz')
+        ->and($item->original_text)->toBe('2 pacotes de arroz')
         ->and(Item::whereUserId($other->id)->count())->toBe(0);
 
     Event::assertDispatchedTimes(ListItemMutated::class, 1);
@@ -63,42 +65,98 @@ it('creates a new item for the token owner with voice metadata and confirmation 
     });
 });
 
-it('persists the unit slot on creation and includes the unit in the confirmation speech', function () {
+it('extracts a spelled-out quantity and unit from the single slot', function () {
     $owner = User::factory()->create();
     Passport::actingAs($owner, ['lista:read', 'lista:write']);
 
     $payload = AlexaRequestFactory::intentPayload('AdicionarItemIntent', [
-        'item' => AlexaRequestFactory::slot('item', 'arroz'),
-        'quantidade' => AlexaRequestFactory::slot('quantidade', '2'),
-        'unidade' => AlexaRequestFactory::slot('unidade', 'pacote'),
+        'item' => AlexaRequestFactory::slot('item', 'três dúzias de ovo'),
     ]);
 
     $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
 
     $response->assertOk();
 
-    $speech = (string) $response->json('response.outputSpeech.ssml');
     $item = Item::whereUserId($owner->id)->firstOrFail();
 
-    expect($item->unit)->toBe('pacote')
-        ->and($speech)->toContain('arroz')
-        ->and($speech)->toContain('2')
-        ->and($speech)->toContain('pacotes')
-        ->and($speech)->toContain('à sua lista');
+    expect($item->product)->toBe('OVO')
+        ->and($item->quantity)->toBe(3)
+        ->and($item->unit)->toBe('dúzia')
+        ->and($item->original_text)->toBe('três dúzias de ovo')
+        ->and((string) $response->json('response.outputSpeech.ssml'))->toContain('dúzias');
 });
 
-it('persists a null unit when the unidade slot is absent', function () {
+it('normalizes the kg synonym from the single slot', function () {
+    $owner = User::factory()->create();
+    Passport::actingAs($owner, ['lista:read', 'lista:write']);
+
+    $payload = AlexaRequestFactory::intentPayload('AdicionarItemIntent', [
+        'item' => AlexaRequestFactory::slot('item', 'dois quilos de arroz'),
+    ]);
+
+    $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload))->assertOk();
+
+    $item = Item::whereUserId($owner->id)->firstOrFail();
+
+    expect($item->product)->toBe('ARROZ')
+        ->and($item->quantity)->toBe(2)
+        ->and($item->unit)->toBe('kg');
+});
+
+it('defaults quantity to 1 and unit to null when the slot has no quantity', function () {
     $owner = User::factory()->create();
     Passport::actingAs($owner, ['lista:read', 'lista:write']);
 
     $payload = AlexaRequestFactory::intentPayload('AdicionarItemIntent', [
         'item' => AlexaRequestFactory::slot('item', 'arroz'),
-        'quantidade' => AlexaRequestFactory::slot('quantidade', '2'),
+    ]);
+
+    $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
+
+    $response->assertOk();
+
+    $item = Item::whereUserId($owner->id)->firstOrFail();
+
+    expect($item->product)->toBe('ARROZ')
+        ->and($item->quantity)->toBe(1)
+        ->and($item->unit)->toBeNull()
+        ->and($item->original_text)->toBe('arroz')
+        ->and((string) $response->json('response.outputSpeech.ssml'))->toContain('1');
+});
+
+it('treats the remaining word as product when quantity and unit consume the whole text', function () {
+    $owner = User::factory()->create();
+    Passport::actingAs($owner, ['lista:read', 'lista:write']);
+
+    $payload = AlexaRequestFactory::intentPayload('AdicionarItemIntent', [
+        'item' => AlexaRequestFactory::slot('item', 'um pacote'),
     ]);
 
     $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload))->assertOk();
 
-    expect(Item::whereUserId($owner->id)->firstOrFail()->unit)->toBeNull();
+    $item = Item::whereUserId($owner->id)->firstOrFail();
+
+    expect($item->product)->toBe('PACOTE')
+        ->and($item->quantity)->toBe(1)
+        ->and($item->unit)->toBeNull()
+        ->and($item->original_text)->toBe('um pacote');
+});
+
+it('rounds a decimal quantity extracted from the single slot to an integer greater than or equal to 1', function () {
+    $owner = User::factory()->create();
+    Passport::actingAs($owner, ['lista:read', 'lista:write']);
+
+    $payload = AlexaRequestFactory::intentPayload('AdicionarItemIntent', [
+        'item' => AlexaRequestFactory::slot('item', '2,5 litros de leite'),
+    ]);
+
+    $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload))->assertOk();
+
+    $item = Item::whereUserId($owner->id)->firstOrFail();
+
+    expect($item->product)->toBe('LEITE')
+        ->and($item->quantity)->toBe(3)
+        ->and($item->unit)->toBe('litro');
 });
 
 it('preserves the original unit when merging into an existing item', function () {
@@ -116,9 +174,7 @@ it('preserves the original unit when merging into an existing item', function ()
     ]);
 
     $payload = AlexaRequestFactory::intentPayload('AdicionarItemIntent', [
-        'item' => AlexaRequestFactory::slot('item', 'arroz'),
-        'quantidade' => AlexaRequestFactory::slot('quantidade', '2'),
-        'unidade' => AlexaRequestFactory::slot('unidade', 'pacote'),
+        'item' => AlexaRequestFactory::slot('item', '2 pacotes de arroz'),
     ]);
 
     $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload))->assertOk();
@@ -128,40 +184,6 @@ it('preserves the original unit when merging into an existing item', function ()
     expect($existing->quantity)->toBe(3)
         ->and($existing->unit)->toBe('caixa')
         ->and(Item::whereUserId($owner->id)->count())->toBe(1);
-});
-
-it('defaults quantity to 1 when the quantidade slot is absent', function () {
-    $owner = User::factory()->create();
-    Passport::actingAs($owner, ['lista:read', 'lista:write']);
-
-    $payload = AlexaRequestFactory::intentPayload('AdicionarItemIntent', [
-        'item' => AlexaRequestFactory::slot('item', 'feijao'),
-    ]);
-
-    $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
-
-    $response->assertOk();
-
-    expect((string) $response->json('response.outputSpeech.ssml'))->toContain('1')
-        ->and(Item::whereUserId($owner->id)->firstOrFail()->quantity)->toBe(1);
-});
-
-it('rounds a non-integer quantity to an integer greater than or equal to 1', function () {
-    $owner = User::factory()->create();
-    Passport::actingAs($owner, ['lista:read', 'lista:write']);
-
-    $payload = AlexaRequestFactory::intentPayload('AdicionarItemIntent', [
-        'item' => AlexaRequestFactory::slot('item', 'leite'),
-        'quantidade' => AlexaRequestFactory::slot('quantidade', '2.5'),
-    ]);
-
-    $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload))->assertOk();
-
-    $item = Item::whereUserId($owner->id)->firstOrFail();
-
-    expect($item->quantity)->toBeInt()
-        ->and($item->quantity)->toBeGreaterThanOrEqual(1)
-        ->and($item->quantity)->toBe(3);
 });
 
 it('merges quantity into an existing item without changing its original metadata', function () {
@@ -180,8 +202,7 @@ it('merges quantity into an existing item without changing its original metadata
     ]);
 
     $payload = AlexaRequestFactory::intentPayload('AdicionarItemIntent', [
-        'item' => AlexaRequestFactory::slot('item', 'arroz'),
-        'quantidade' => AlexaRequestFactory::slot('quantidade', '2'),
+        'item' => AlexaRequestFactory::slot('item', '2 pacotes de arroz'),
     ]);
 
     $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
@@ -217,9 +238,7 @@ it('asks for the item again when the required item slot is missing', function ()
     $owner = User::factory()->create();
     Passport::actingAs($owner, ['lista:read', 'lista:write']);
 
-    $payload = AlexaRequestFactory::intentPayload('AdicionarItemIntent', [
-        'quantidade' => AlexaRequestFactory::slot('quantidade', '2'),
-    ]);
+    $payload = AlexaRequestFactory::intentPayload('AdicionarItemIntent', []);
 
     $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
 
@@ -248,8 +267,7 @@ it('does not touch items owned by another user', function () {
     ]);
 
     $payload = AlexaRequestFactory::intentPayload('AdicionarItemIntent', [
-        'item' => AlexaRequestFactory::slot('item', 'arroz'),
-        'quantidade' => AlexaRequestFactory::slot('quantidade', '2'),
+        'item' => AlexaRequestFactory::slot('item', '2 pacotes de arroz'),
     ]);
 
     $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload))->assertOk();

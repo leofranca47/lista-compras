@@ -4,7 +4,7 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Alexa Skill Application ID
+    | Alexa Skill ID
     |--------------------------------------------------------------------------
     |
     | Identificador da skill registrado no Alexa Developer Console. Toda
@@ -12,7 +12,7 @@ return [
     |
     */
 
-    'application_id' => env('ALEXA_SKILL_APPLICATION_ID'),
+    'application_id' => env('ALEXA_SKILL_ID'),
 
     /*
     |--------------------------------------------------------------------------
@@ -52,7 +52,7 @@ return [
     */
 
     'client' => [
-        'name' => env('ALEXA_SKILL_CLIENT_NAME', 'Skill Alexa Minha Lista de Compras'),
+        'name' => env('ALEXA_SKILL_CLIENT_NAME', 'Alexa Lista de Compras LGF'),
         'id' => env('ALEXA_SKILL_CLIENT_ID'),
         'secret' => env('ALEXA_SKILL_CLIENT_SECRET'),
         'redirect_uris' => [

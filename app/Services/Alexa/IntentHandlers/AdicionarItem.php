@@ -5,6 +5,7 @@ namespace App\Services\Alexa\IntentHandlers;
 use App\Events\ListItemMutated;
 use App\Models\User;
 use App\Services\Alexa\AlexaResponse;
+use App\Services\Alexa\QuantityUnitExtractor;
 use App\Services\Alexa\Speech;
 use App\Services\Items\UpsertItem;
 
@@ -12,6 +13,7 @@ class AdicionarItem
 {
     public function __construct(
         private readonly UpsertItem $upsertItem,
+        private readonly QuantityUnitExtractor $extractor,
     ) {
     }
 
@@ -24,9 +26,9 @@ class AdicionarItem
         $slots = data_get($payload, 'request.intent.slots', []);
         $slots = is_array($slots) ? $slots : [];
 
-        $itemName = $this->slotValue($slots, 'item');
+        $itemText = $this->slotValue($slots, 'item');
 
-        if ($itemName === null) {
+        if ($itemText === null) {
             return AlexaResponse::make(
                 text: Speech::missingItem(),
                 shouldEndSession: false,
@@ -34,15 +36,19 @@ class AdicionarItem
             );
         }
 
-        $quantity = $this->parseQuantity($this->slotValue($slots, 'quantidade'));
-        $unit = $this->slotValue($slots, 'unidade');
+        $extracted = $this->extractor->extract($itemText);
+        $product = $extracted['product'];
+        $quantity = $this->parseQuantity(
+            $extracted['quantity'] === null ? null : (string) $extracted['quantity']
+        );
+        $unit = $extracted['unit'];
 
         $result = $this->upsertItem->handle(
             user: $user,
-            product: $itemName,
+            product: $product,
             quantity: $quantity,
             source: 'alexa',
-            originalText: $itemName,
+            originalText: $itemText,
             unit: $unit,
         );
 
@@ -59,8 +65,8 @@ class AdicionarItem
         ));
 
         $speech = $isNew
-            ? Speech::itemAdded($itemName, $quantity, $unit)
-            : Speech::itemMerged($itemName, $quantity, $item->quantity, $unit);
+            ? Speech::itemAdded($product, $quantity, $unit)
+            : Speech::itemMerged($product, $quantity, $item->quantity, $unit);
 
         return AlexaResponse::make($speech, shouldEndSession: false);
     }
