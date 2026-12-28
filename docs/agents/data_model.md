@@ -6,60 +6,48 @@
 
 ### Entities
 
-**Item** (`app/Models/Item.php`) — one row per (user, normalized product); soft deletes.
+**Item** (`app/Models/Item.php:9-22`; migration `2025_07_10_070548_create_items_table.php` + `2026_12_28_000001_add_source_and_original_text_to_items_table.php` + `2026_12_28_000002_add_unit_to_items_table.php`)
 
-| Attribute | Type | Notes |
+| Column | Type | Constraints |
 |---|---|---|
-| `product` | string | Uppercased via `mb_strtoupper(trim())` (`app/Services/Items/UpsertItem.php:21`) |
-| `quantity` | int | `max(1, q)` on create; incremented on merge (`UpsertItem.php:32,40`) |
-| `finish` | bool, default false | Purchase mark (`2025_07_10_070548_create_items_table.php`) |
-| `user_id` | FK → users | Ownership scoping on every query |
-| `source` | string, default `'web'` | `'web' \| 'alexa'` (`2026_12_28_000001_add_source_and_original_text_to_items_table.php`) |
-| `original_text` | nullable string | Raw voice input (`originalText`) |
-| `unit` | nullable string | Voice unit slot (`2026_12_28_000002_add_unit_to_items_table.php`) |
-| timestamps + `deleted_at` | — | `SoftDeletes` (`app/Models/Item.php:11`) |
+| id | bigint PK | auto |
+| product | string | normalized `mb_strtoupper(trim())` by `UpsertItem` (`app/Services/Items/UpsertItem.php:21`) |
+| quantity | integer | floor 1 on write; merge sums on re-add (`UpsertItem.php:32,40`) |
+| finish | boolean | default false; toggled by web and `MarcarCompradoIntent` |
+| user_id | unsignedBigInteger | FK → users.id |
+| source | string | default 'web'; 'alexa' for voice writes |
+| original_text | string, nullable | raw Alexa slot text (e.g. "dois pacotes de arroz") |
+| unit | string, nullable | canonical unit from `QuantityUnitExtractor` (kg, pacote, caixa, litro, dúzia, garrafa, lata, saco, bandeja, unidade) |
+| deleted_at | timestamp, nullable | SoftDeletes (`app/Models/Item.php:11`); restore via `List\Trash` |
+| created_at / updated_at | timestamps | — |
 
-Fillable: `product, quantity, user_id, finish, source, original_text, unit` (`app/Models/Item.php:14-22`). Invariants: uniqueness enforced by application-level upsert lookup (`UpsertItem.php:23-27`), not a DB unique index; quantity never below 1.
+Fillable: `product, quantity, user_id, finish, source, original_text, unit` (`app/Models/Item.php:14-22`).
 
-**User** (`app/Models/User.php`) — authenticatable, no soft deletes (admin delete is hard, `app/Livewire/Users/Delete.php:31-40`).
+Invariants (service-enforced, not DB constraints):
+- Product uniqueness per user is by normalized exact match, no unique index (`UpsertItem.php:23-25`).
+- Quantity ≥ 1 always (`UpsertItem.php:32,40`; `QuantityUnitExtractor.php:172-179`).
 
-| Attribute | Type | Notes |
-|---|---|---|
-| `name`, `email`, `password` | fillable | `password` cast `hashed`, hidden with `remember_token` (`User.php:29-45`) |
-| `email_verified_at` | datetime | Set to now on admin create (`app/Livewire/Users/Create.php:48-70`) |
-| roles | Spatie `HasRoles` | `user` / `admin` (`database/seeders/RoleSeeder.php:19-23`) |
-| api tokens | Passport `HasApiTokens` | Implements `OAuthenticatable` (`User.php:9,22-27`) |
+**User** (`app/Models/User.php`) — Laravel default + `HasApiTokens` (Passport), Spatie `HasRoles` (roles `user`/`admin` seeded by `database/seeders/RoleSeeder.php`). Migrations `0001_01_01_000000_create_users_table.php`, `2026_02_09_105816_create_permission_tables.php`, `2026_02_09_120512_delete_users_fake.php`.
 
-**Passport OAuth tables** (`database/migrations/2026_12_28_1359{24-28}_*.php`): `oauth_auth_codes`, `oauth_access_tokens`, `oauth_refresh_tokens`, `oauth_clients`, `oauth_device_codes`. Access tokens expire 60 min, refresh 10 years (`app/Providers/AppServiceProvider.php:29-30`); token JSON carries `scope` (`app/Services/Oauth/AccessTokenResponse.php:13-23`).
-
-**Spatie permission tables** (`2026_02_09_105816_create_permission_tables.php`): roles, permissions, model_has_roles/permissions, role_has_permissions. Only roles are used; no permissions seeded.
-
-**Framework tables**: `users` (`0001_01_01_000000`), `cache` (`0001_01_01_000001`), `jobs` (`0001_01_01_000002`). A `2026_02_09_120512_delete_users_fake.php` migration removes seeded fake users.
-
-### Relationships
-
-- `User` 1—N `Item` (via `user_id`; queries always `whereUserId`) (`UpsertItem.php:23-25`).
-- `User` 1—N Passport tokens (access tokens filtered to Alexa skill client in `app/Livewire/User/ConnectedDevices.php:38-72`).
-- `User` N—N roles (Spatie pivot).
+**OAuth (Passport ^13.15)** — migrations `2026_12_28_135924…135928`: `oauth_auth_codes`, `oauth_access_tokens`, `oauth_refresh_tokens`, `oauth_clients`, `oauth_device_codes`. Confidential skill client 'Alexa Lista de Compras LGF' (`config/alexa.php:55`); access tokens 60min, refresh 10 years (`app/Providers/AppServiceProvider.php:29-30`). Keys live at `storage/oauth-private.key` / `oauth-public.key` — never committed, contents never documented.
 
 ### Cache
 
-- Alexa cert chain cached 24 h (`alexa.certificate.cache_ttl_hours`, `app/Services/Alexa/RequestVerifier.php`, `config/alexa.php:38-41`).
-- Rate limiter counters via `RateLimiter::for('alexa')` keys `token:{sha256}` / `anonymous:{ip}` / `ip:{ip}` (`app/Providers/AppServiceProvider.php:32-49`).
-- Framework cache table + `CACHE_STORE`; login pages explicitly non-cacheable (`NoCacheMiddleware`).
+- Alexa cert chains: `Cache` store (default `file` via `CACHE_STORE`), key `alexa.certificate_chain.{sha256(url)}`, TTL 24h (`app/Services/Alexa/RequestVerifier.php:99-128`; `config/alexa.php:38-41`).
+- Rate limiter counters: cache-backed `RateLimiter` (`app/Providers/AppServiceProvider.php:32-49`).
 
 ### Storage
 
-| Concern | Detail |
+| Aspect | Value |
 |---|---|
-| Engine | SQLite, default dev DB `database/database.sqlite` (`DB_CONNECTION` in `.env.example`; Sail `docker-compose.yml`) |
-| Schema location | `database/migrations/` (13 migrations, listed above) |
+| Engine | SQLite default dev (`database/database.sqlite`); `DB_CONNECTION` in `.env.example` |
+| Schema location | `database/migrations/` |
 | Migration tool | Laravel migrations (`php artisan migrate`) |
-| Seeders | `DatabaseSeeder`, `RoleSeeder` (roles `user`, `admin`) |
-| Factories | `database/factories/{ItemFactory,UserFactory}.php` — test data via `RefreshDatabase` against SQLite |
+| Seeders | `RoleSeeder` ('user', 'admin') via `php artisan db:seed` |
+| Passport keys | `php artisan passport:keys` → `storage/oauth-*.key` |
 
 ## Related documents
 
-- [domain_rules.md](domain_rules.md) — merge semantics and lifecycle rules over these entities
-- [api_contracts.md](api_contracts.md) — endpoints and payloads that read/write these tables
-- [dependencies.md](dependencies.md) — Passport, Spatie and Reverb package wiring
+- [domain_rules.md](domain_rules.md) — merge/normalization rules enforced on these entities
+- [api_contracts.md](api_contracts.md) — payloads persisted through these tables
+- [dependencies.md](dependencies.md) — Passport/Spatie package roles

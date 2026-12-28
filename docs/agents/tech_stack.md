@@ -6,71 +6,65 @@
 
 ### Runtime and language
 
-- **Language**: PHP ^8.2 (`composer.json:19`); frontend JS as ES modules (`package.json:3`, `type: module`)
-- **Framework**: Laravel ^12.0 (`composer.json:20`) + Livewire ^3.0.0 + TallStackUI ^2.9.0, Tailwind CSS ^4.0.7 with Vite ^6.2 (`composer.json:24,27`, `package.json:10-18`)
-- **Runtime**: PHP 8.2+ via Laravel Sail image `sail-8.3/app` (`docker-compose.yml`, `docker/`); Node/Vite for assets
-- **Package managers**: Composer (PHP), npm (JS)
-- **Database**: SQLite by default (`database/database.sqlite`, `DB_CONNECTION` in `.env.example`); `QUEUE_CONNECTION=database`
+- **Language**: PHP ^8.2 (`composer.json:19`; Sail image `sail-8.3/app` per `docker-compose.yml`)
+- **Framework**: Laravel 12 (`laravel/framework` ^12.0) + Livewire 3 (^3.0.0) + TallStackUI 2 (^2.9.0) — README badges still say Laravel ^10/PHP ^8.1 (stale)
 
-### Primary packages
-
-| Package | Version | Role |
+| Component | Version | Evidence |
 |---|---|---|
-| laravel/framework | ^12.0 | Core framework |
-| laravel/passport | ^13.15 | OAuth2 server, Alexa account linking (`config/passport.php`) |
-| laravel/reverb | ^1.15 | Websocket broadcasting server (`config/reverb.php`) |
-| livewire/livewire | ^3.0.0 | Reactive components (`app/Livewire/`) |
-| tallstackui/tallstackui | ^2.9.0 | Blade UI components + `Interactions` dialogs |
-| spatie/laravel-permission | ^6.24 | Roles `user`/`admin` (`config/permission.php`) |
-| silviolleite/laravelpwa | ^2.0 | PWA service worker (`public/serviceworker.js`) |
-| laravel/tinker | ^2.10.1 | REPL |
+| PHP | ^8.2 | `composer.json:19` |
+| Laravel | ^12.0 | `composer.json` require |
+| Livewire | ^3.0.0 | `composer.json` require |
+| TallStackUI | ^2.9.0 | `composer.json` require |
+| Asset build | Vite 6 (^6.2), Node via npm | `package.json`, `vite.config.js` |
+| Package managers | Composer (PHP) + npm (JS) | `composer.json`, `package.json` |
+| Dev DB | SQLite default (`database/database.sqlite`) | `docker-compose.yml`, `.env.example` DB_CONNECTION |
+| Dev runtime | Laravel Sail (`sail-8.3/app`), ports 80 + 5173 | `docker-compose.yml` |
 
 ### Tests
 
-| Concern | Tool | Evidence |
+| Tool | Role | Version |
 |---|---|---|
-| Runner | Pest ^3.7 + pest-plugin-laravel ^3.1 | `composer.json:40-41` |
-| Base | All Feature tests extend `Tests\TestCase` + `RefreshDatabase` (SQLite) | `tests/Pest.php` |
-| Assertions | Pest expectations | `tests/Pest.php` |
-| Mocks | Mockery ^1.6 | `composer.json:38` |
-| Fixtures | Alexa cert chain + private key PEM | `tests/Fixtures/Alexa/` |
-| Request factory | `AlexaRequestFactory` (payload/intentPayload/slot/sign/headers) | `tests/Support/AlexaRequestFactory.php` |
-| Coverage | None found | no coverage tool in `composer.json`/`phpunit.xml` |
+| Pest | Runner | ^3.7 (`composer.json` require-dev) |
+| pest-plugin-laravel | Laravel integration | ^3.1 |
+| Mockery | Mocks | ^1.6 |
+| expect() | Assertions | `tests/Pest.php` (extends `Tests\TestCase`, RefreshDatabase for Feature/) |
+| Coverage | None found | no coverage tool configured |
 
-Test dirs: `tests/Feature/{Alexa (9 incl. RateLimitTest, TokenMaskingTest, RequestVerificationTest), Auth, Broadcast, Events, Livewire/{List,User,Users}, Oauth, Services/Items}`, `tests/Unit/`.
+Test layout: `tests/Feature/{Alexa,Auth,Broadcast,Events,Livewire,Oauth}`, `tests/Unit`, `tests/Fixtures/Alexa` (cert chain + private key), `tests/Support/AlexaRequestFactory.php`.
 
 ### Commands
 
-| Command | Purpose | Evidence |
-|---|---|---|
-| `npm run build` | Build frontend assets (`vite build`) | `package.json:5` |
-| `npm run dev` | Vite dev server | `package.json:6` |
-| `composer dev` | Concurrent: `artisan serve`, `queue:listen --tries=1`, `pail`, Vite, `reverb:start` | `composer.json:74-77` |
-| `composer test` / `./vendor/bin/pest --parallel` | Test suite | `composer.json:80` |
-| `composer format` / `./vendor/bin/pint` | Format code | `composer.json:78` |
-| `composer analyse` / `./vendor/bin/phpstan analyse` | Static analysis | `composer.json:79` |
-| `composer ci` | CI gate: Pint test-mode + PHPStan + Pest (no CI workflow files exist) | `composer.json:81-86` |
+| Command | Purpose |
+|---|---|
+| `npm run build` | Build frontend assets (`vite build`) |
+| `./vendor/bin/pest --parallel` | Run test suite (`composer.json:80` scripts.test) |
+| `./vendor/bin/pint` | Format code (`composer.json:78` scripts.format) |
+| `./vendor/bin/phpstan analyse` | Static analysis, Larastan level 5 on `app/` (`composer.json:79`, `phpstan.neon`) |
+| `composer ci` | CI gate: Pint test-mode + PHPStan + Pest (`composer.json:81-86`) |
+| `composer dev` | Concurrent: `artisan serve`, `queue:listen --tries=1`, `pail`, `npm run dev`, `reverb:start` (`composer.json:74-77`) |
 
-### Lint and analysis
+### Lint and static analysis
 
-| Tool | Config | Scope |
-|---|---|---|
-| Laravel Pint | `pint.json` (preset `psr12`) | All PHP; enforced by `composer ci` |
-| PHPStan via Larastan ^3.1 | `phpstan.neon` (level 5) | `app/` only |
-| EditorConfig | `.editorconfig` | Indentation, EOL |
-
-No ESLint/Prettier, no pre-commit hooks, no `.github/` workflows.
+| Tool | Enforcement |
+|---|---|
+| Laravel Pint | PSR-12 preset (`pint.json`) |
+| Larastan/PHPStan | Level 5, paths `app/` (`phpstan.neon`) |
+| EditorConfig | `.editorconfig` |
+| Pre-commit hooks / ESLint / Prettier | None — no hook or JS linter config exists |
 
 ### External integrations
 
 | System | Client wiring |
 |---|---|
-| Amazon Alexa | `routes/api.php:7-10` + `config/alexa.php` (applicationId, timestamp tolerance 150 s, cert cache 24 h, skill OAuth client, rate limits) |
-| Passport OAuth | `config/auth.php` guard `api` driver `passport`; `app/Providers/AppServiceProvider.php:21-30` |
-| Reverb websockets | `config/reverb.php`, `REVERB_*` env vars, Echo in `resources/js/bootstrap.js` |
+| Reverb WebSocket | `laravel/reverb` ^1.15 server; client `laravel-echo` ^2.6.3 + `pusher-js` ^8.6.0 (`resources/js/bootstrap.js`) |
+| Alexa skill | `POST /api/alexa` (`routes/api.php:7`); interaction model `resources/skill/interaction-model.json` |
+| Passport OAuth2 | `laravel/passport` ^13.15, guard `api` (`config/auth.php`) |
+| Spatie roles | `spatie/laravel-permission` ^6.24, `user`/`admin` (`database/seeders/RoleSeeder.php`) |
+| PWA | `silviolleite/laravelpwa` ^2.0 (`config/laravelpwa.php`) |
+| Frontend styling | Tailwind CSS 4 (`tailwindcss`/`@tailwindcss/vite`/`@tailwindcss/forms` ^4.x, `package.json`) |
 
 ## Related documents
 
-- [architecture.md](architecture.md) — layering, broadcast and Alexa request flows
 - [dependencies.md](dependencies.md) — full PHP/npm dependency index
 - [coding_guidelines.md](coding_guidelines.md) — style rules and enforcement
+- [architecture.md](architecture.md) — how the pieces connect

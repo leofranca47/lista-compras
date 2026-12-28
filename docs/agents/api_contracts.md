@@ -6,89 +6,131 @@
 
 ### HTTP endpoints
 
-| Method | Path | Auth / middleware | Handler | Responses |
+| Method | Path | Auth | Middleware | Handler |
 |---|---|---|---|---|
-| GET | `/` | guest + `nocache` | `AuthenticatedSessionController::create` | login view |
-| GET/POST | `/register`, `/login` (auth.php) | guest + `nocache` | Auth controllers | register/login views |
-| POST | `/logout` (auth.php) | auth session | `AuthenticatedSessionController::destroy` | redirect |
-| GET | `/dashboard` | auth | view `listBuy` | dashboard |
-| GET | `/list` | auth | `Livewire\List\Index` | list CRUD |
-| GET | `/users` | auth + `role:admin` | `Livewire\Users\Index` | admin user table (`routes/web.php:15`) |
-| GET | `/user/profile` | auth | `Livewire\User\Profile` | profile form |
-| GET | `/user/devices` | auth | `Livewire\User\ConnectedDevices` | Alexa tokens |
-| POST | `/api/alexa` | `VerifyAlexaRequest` + `throttle:alexa` (default `throttle:api` removed) | `AlexaSkillController::handle` (`routes/api.php:7-10`) | 200 envelope, 400/401/403/500 JSON, 429 on limiter |
-| GET/POST | `/oauth/authorize`, `/oauth/token` (+ other Passport routes) | Passport | laravel/passport | authorize view `vendor.passport.authorize`; token JSON |
+| POST | `/api/alexa` | Passport token in `context.System.user.accessToken` | `VerifyAlexaRequest`, `throttle:alexa` (60/min per token + 1000/min per IP) | `AlexaSkillController::handle` (`routes/api.php:7-10`) |
+| GET | `/` | guest | `nocache` | Login form (`routes/web.php:10`) |
+| GET | `/dashboard` | session `auth` | — | view `listBuy` (`routes/web.php:13`) |
+| GET | `/users` | session `auth` + `role:admin` | — | Livewire `Users\Index` (`routes/web.php:15`) |
+| GET | `/user/profile` | session `auth` | — | Livewire `User\Profile` (`routes/web.php:17`) |
+| GET | `/user/devices` | session `auth` | — | Livewire `User\ConnectedDevices` (`routes/web.php:19`) |
+| GET | `/list` | session `auth` | — | Livewire `List\Index` (`routes/web.php:21`) |
 
-Broadcast channel authorization: `Broadcast::channel('list.{userId}', fn (User $user, int $userId) => $user->id === $userId)` (`routes/channels.php:6`).
+Session auth routes (login/logout/register/password reset) come from `routes/auth.php` (Breeze). Passport authorization server renders pt-BR view `vendor.passport.authorize` (`app/Providers/AppServiceProvider.php:21`).
 
-### POST /api/alexa — request envelope
+### Alexa endpoint — request envelope
 
-Signed JSON body; `Signature` + `SignatureCertChainUrl` headers verified by `VerifyAlexaRequest`. Shape from `tests/Support/AlexaRequestFactory.php:17-70`:
+Standard Alexa Skills Kit JSON, `version` + `session` + `context` + `request`. Shape and values below from `tests/Support/AlexaRequestFactory.php:17-70` (fixture constants `APPLICATION_ID = 'amzn1.ask.skill.test'`, cert chain `https://s3.amazonaws.com/echo.api/echo-api-cert.pem`).
+
+Headers: `Signature` (base64 RSA), `SignatureCertChainUrl`, `Content-Type: application/json` (`AlexaRequestFactory.php:114-123`).
 
 ```json
 {
   "version": "1.0",
-  "session": { "new": false, "sessionId": "amzn1.echo-api.session.test", "application": { "applicationId": "amzn1.ask.skill.test" }, "user": { "userId": "amzn1.ask.account.test" } },
-  "context": { "System": { "application": { "applicationId": "amzn1.ask.skill.test" }, "user": { "userId": "amzn1.ask.account.test", "accessToken": "token-valid" }, "apiEndpoint": "https://api.amazonalexa.com" } },
+  "session": {
+    "new": false,
+    "sessionId": "amzn1.echo-api.session.test",
+    "application": {"applicationId": "amzn1.ask.skill.test"},
+    "user": {"userId": "amzn1.ask.account.test"}
+  },
+  "context": {
+    "System": {
+      "application": {"applicationId": "amzn1.ask.skill.test"},
+      "user": {
+        "userId": "amzn1.ask.account.test",
+        "accessToken": "token-valid"
+      },
+      "apiEndpoint": "https://api.amazonalexa.com"
+    }
+  },
   "request": {
     "type": "IntentRequest",
     "requestId": "amzn1.echo-api.request.test",
-    "timestamp": "2026-12-28T00:00:00Z",
+    "timestamp": "2026-12-28T11:00:00Z",
     "locale": "pt-BR",
-    "intent": { "name": "AdicionarItemIntent", "slots": { "item": { "name": "item", "value": "arroz", "confirmationStatus": "NONE" }, "quantidade": { "name": "quantidade", "value": "2", "confirmationStatus": "NONE" }, "unidade": { "name": "unidade", "value": "pacotes", "confirmationStatus": "NONE" } } }
+    "intent": {
+      "name": "AdicionarItemIntent",
+      "slots": {
+        "item": {
+          "name": "item",
+          "value": "dois pacotes de arroz",
+          "confirmationStatus": "NONE"
+        }
+      }
+    }
   }
 }
 ```
 
-Request routing (`app/Http/Controllers/AlexaSkillController.php:21-87`): `SessionEndedRequest` → `AlexaResponse::sessionEnded()`; missing token → `linkAccount` card; invalid/expired token → `{"message": "Token inválido ou expirado."}` 401; insufficient scope → `{"message": "Escopo insuficiente."}` 403; `LaunchRequest` → welcome; `IntentRequest` → `IntentDispatcher`; other → fallback; any `Throwable` → `{"message": "Não foi possível processar a requisição."}` 500. Non-JSON body → `{"message": "Requisição inválida."}` 400.
+`AdicionarItemIntent` carries exactly one slot `item` (AMAZON.SearchQuery) — the model has no `quantidade`/`unidade` slots (`resources/skill/interaction-model.json:7-15`, guarded by `tests/Feature/Alexa/InteractionModelTest.php:52-63`).
 
-### POST /api/alexa — response envelope
+### Alexa endpoint — response envelope
 
-Built by `app/Services/Alexa/AlexaResponse.php:11-36` (SSML, escaped, pt-BR speech from `app/Services/Alexa/Speech.php`):
+SSML wrapper built by `AlexaResponse::make` (`app/Services/Alexa/AlexaResponse.php:11-36,122-128`); speech text pt-BR from `Speech`.
 
 ```json
 {
   "version": "1.0",
   "response": {
-    "outputSpeech": { "type": "SSML", "ssml": "<speak>Adicionei 2 pacotes de ARROZ à sua lista.</speak>" },
+    "outputSpeech": {
+      "type": "SSML",
+      "ssml": "<speak>Adicionei 2 pacotes de arroz à sua lista.</speak>"
+    },
     "shouldEndSession": false
   }
 }
 ```
 
-Error cards: `{"type": "LinkAccount"}` for unlinked accounts; `Simple` cards via `AlexaResponse::simpleCard`. `sessionEnded` returns `{"version": "1.0", "response": {"shouldEndSession": true}}` (`AlexaResponse.php:109-117`).
+Error cases (`app/Http/Controllers/AlexaSkillController.php`):
 
-### OAuth token response
-
-`app/Services/Oauth/AccessTokenResponse.php:13-23` extends Passport's `BearerTokenResponse` and appends granted scopes to the token JSON:
-
-```json
-{
-  "token_type": "Bearer",
-  "expires_in": 3600,
-  "access_token": "...",
-  "refresh_token": "...",
-  "scope": "lista:read lista:write"
-}
-```
+| Case | Response |
+|---|---|
+| Non-JSON body | 400 `{"message": "Requisição inválida."}` (`:25-27`) |
+| Missing access token | `LinkAccount` card, `shouldEndSession: true` (`:48-50`) |
+| Invalid/expired token | 401 `{"message": "Token inválido ou expirado."}` (`:54-56`) |
+| Insufficient scope (mutation intent without `lista:write`) | 403 `{"message": "Escopo insuficiente."}` (`:62-64`) |
+| Unhandled exception | 500 `{"message": "Não foi possível processar a requisição."}` (`:75-85`) |
+| Verification failure (signature/cert/timestamp/appId) | rejected by `VerifyAlexaRequest` before controller (`app/Services/Alexa/RequestVerifier.php:15-61`) |
+| Rate limit exceeded | 429 by `throttle:alexa` |
 
 ### Livewire wire API
 
-| Component | Actions / events |
+`app/Livewire/List/Index.php` — callable from the browser via Livewire 3 updates:
+
+| Method | Effect |
 |---|---|
-| `List\Index` | `save`, `toggle`, `confirmDelete`, `delete`, `edit`, `reconcile`; listens `CLEAR::ALL`, `CLEAR::SELECTED` (`app/Livewire/List/Index.php:41-184`) |
-| `List\Trash` | `confirmClearAll`, `clearAll`, `confirmClearSelected`, `clearSelected` (`app/Livewire/List/Trash.php:27-71`) |
-| `Users\Index/Create/Update/Delete` | `save`, `load`, `delete`, `confirm` (renderless) |
-| `User\Profile` / `User\ConnectedDevices` | `save`; `confirmRevoke`, `revoke` |
+| `save()` | Upsert via `UpsertItem` (edit path replaces quantity, resets finish) |
+| `toggle(Item)` | Flip `finish`, broadcast `toggled` |
+| `edit(Item)` | Load item into form state |
+| `confirmDelete(Item)` / `delete(Item)` | Dialog then soft-delete, broadcast `deleted` |
+| `clearAll()` (`#[On('CLEAR::ALL')]`), `clearSelected()` (`#[On('CLEAR::SELECTED')]`) | Reset component state |
+| `reconcile()` | Reload items (called by Echo listener on broadcast receive) |
+
+Other components: `User\ConnectedDevices::revoke` (Passport token revocation), `Users\{Create,Delete,Index,Update}` (admin CRUD), `List\Trash` (restore).
 
 ### Message formats
 
-- **Realtime broadcast** — `ListItemMutated` on private channel `list.{userId}`, payload `{id, product, quantity, finish, action, userId}` with `action ∈ {created, updated, toggled, deleted, cleared}` (`app/Events/ListItemMutated.php:13-26`); consumer: `Echo.private('list.'+userId).listen('ListItemMutated', () => $wire.reconcile())` (`livewire/list/index.blade.php:67-77`). Covered by `tests/Feature/Events/ListItemMutatedTest.php`, `tests/Feature/Broadcast/ChannelAuthorizationTest.php`.
-- **Alexa request verification** — headers `Signature` (base64 RSA SHA256/SHA1 over raw body) + `SignatureCertChainUrl` (HTTPS, port 443, `s3.amazonaws.com` host, `/echo.api/` path prefix); timestamp ±150 s; applicationId `hash_equals` (`app/Services/Alexa/RequestVerifier.php`, `config/alexa.php`). Rate limit: 60/min per sha256 token + 1000/min per IP (`app/Providers/AppServiceProvider.php:32-49`).
-- **Queues** — `QUEUE_CONNECTION=database` (`.env.example`); `composer dev` runs `queue:listen --tries=1`; no custom jobs, no cron beyond `routes/console.php` `inspire`.
+**Broadcast — `ListItemMutated`** (`app/Events/ListItemMutated.php:9-26`): private channel `list.{userId}`, channel auth `user.id === userId` (`routes/channels.php:6`). Payload = public constructor props:
+
+```json
+{
+  "id": 12,
+  "product": "ARROZ",
+  "quantity": 2,
+  "finish": false,
+  "action": "updated",
+  "userId": 7
+}
+```
+
+`action` values emitted: `created`, `updated` (save/add/merge), `toggled` (toggle / mark purchased), `deleted` (`app/Livewire/List/Index.php:112,138,161`; Alexa handlers emit `updated`/`toggled`/`deleted`). Client: Laravel Echo + pusher-js against Reverb (`resources/js/bootstrap.js`), listener wired in `livewire/list/index.blade.php`.
+
+**Queue** — `QUEUE_CONNECTION=database`; jobs table migration `0001_01_01_000002_create_jobs_table.php`; `composer dev` runs `queue:listen --tries=1`. No retry/DLQ configuration beyond `--tries=1`.
+
+**Alexa interaction model** — `resources/skill/interaction-model.json`: invocationName `minha lista l. g. f.`, 8 intents (4 custom + Help/Stop/Cancel/Fallback), single slot `item` AMAZON.SearchQuery.
 
 ## Related documents
 
-- [domain_rules.md](domain_rules.md) — intent routing, scopes, merge semantics behind these contracts
-- [architecture.md](architecture.md) — request and broadcast macro flows
-- [data_model.md](data_model.md) — entities backing these endpoints
+- [domain_rules.md](domain_rules.md) — rules behind each intent and the verification chain
+- [data_model.md](data_model.md) — items/oauth tables backing these payloads
+- [architecture.md](architecture.md) — endpoint-to-broadcast flow diagram

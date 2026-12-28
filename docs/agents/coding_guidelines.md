@@ -4,40 +4,40 @@
 
 ## AS IS — Current state
 
-### 1. PSR-12 code style, gated by `composer ci`
+### 1. Alexa skill logic lives in service classes, not controllers
 
-Enforced by `pint.json` (preset `psr12`) via `./vendor/bin/pint`; `composer ci` runs Pint test-mode and fails the build on violations (`composer.json:81-86`). No pre-commit hooks, no CI workflow files — the composer script is the only gate.
+Controller (`AlexaSkillController`) only parses, logs with masked token, and delegates; verification, token/scope resolution, intent dispatch, text extraction and speech building are separate classes under `app/Services/Alexa/` (IntentDispatcher, RequestVerifier, TokenResolver, AlexaResponse, Speech, QuantityUnitExtractor, IntentHandlers/). Enforced by observed convention + `phpstan.neon` level 5 on `app/` (Larastan ^3.1).
 
-### 2. Static analysis level 5 on `app/`
+### 2. Web and voice share one upsert path
 
-`phpstan.neon` runs Larastan ^3.1 at level 5 with paths limited to `app/`; enforced by `composer ci`.
+Both `List\Index::save()` and `AdicionarItem` handler call `UpsertItem::handle()` — product normalized `mb_strtoupper(trim())`, existing item merges quantity instead of replacing (`app/Livewire/List/Index.php:75-79`, `app/Services/Alexa/IntentHandlers/AdicionarItem.php:46-53`, `app/Services/Items/UpsertItem.php:21-42`). Never query/insert items from both surfaces independently.
 
 ### 3. All user-facing strings in pt-BR
 
-Validation messages (`app/Livewire/List/Index.php:186-201`), HTTP error bodies (`'Requisição inválida.'` 400, `'Token inválido ou expirado.'` 401, `'Escopo insuficiente.'` 403, `'Não foi possível processar a requisição.'` 500 — `app/Http/Controllers/AlexaSkillController.php:26,55,63,84`), dialog texts, and every Alexa speech string (`app/Services/Alexa/Speech.php`, e.g. `'Adicionei %d %s de %s à sua lista.'`).
+Validation messages (`app/Livewire/List/Index.php:194-201`), dialog texts (`:146-149`), Alexa speech (`app/Services/Alexa/Speech.php`), and controller error JSON (`app/Http/Controllers/AlexaSkillController.php:26,55,63,84`) are pt-BR. Observed convention across every surface.
 
-### 4. Business logic lives in invokable/single-action services, not components
+### 4. Single-slot Alexa model: parse free text, never add slots
 
-`app/Services/Items/UpsertItem.php` exposes both `handle()` and `__invoke()` (lines 13-62); `app/Services/Alexa/*` are constructor-injected services (`IntentDispatcher.php:13-19`). Livewire components delegate: the create path of `app/Livewire/List/Index.php:41-118` calls `UpsertItem`, keeping merge semantics in one place for web and voice. New Alexa intents get a handler class under `app/Services/Alexa/IntentHandlers/` plus a `match` arm in `IntentDispatcher.php:29-38`.
+`AdicionarItemIntent` carries exactly one slot `item` of type `AMAZON.SearchQuery`; quantity and unit are parsed server-side from the raw slot text by `QuantityUnitExtractor` — never by adding `quantidade`/`unidade` slots or a custom slot type (`resources/skill/interaction-model.json:7-15`, guarded by `tests/Feature/Alexa/InteractionModelTest.php:52-63`).
 
 ### 5. Every item mutation broadcasts `ListItemMutated`
 
-Web (`app/Livewire/List/Index.php:41-171` — `save`, `toggle`, `delete`) and voice handlers (`IntentHandlers/AdicionarItem.php:52-59`, `MarcarComprado`, `RemoverItem`) all `event(new ListItemMutated(...))` so the other client reconciles via `$wire.reconcile()` (`livewire/list/index.blade.php:67-77`). Observed in all mutation paths; covered by `tests/Feature/Events/ListItemMutatedTest.php` and `tests/Feature/Livewire/List/BroadcastTest.php`.
+Web save/toggle/delete and every Alexa mutation handler fire `ListItemMutated` on private channel `list.{userId}` so open tabs `reconcile()` (`app/Livewire/List/Index.php:61-68,107-114,133-140,156-163`; `app/Services/Alexa/IntentHandlers/AdicionarItem.php:58-65`). Skipping the broadcast breaks realtime sync.
 
-### 6. Destructive actions behind TallStackUI confirm dialogs
+### 6. Secrets never logged raw
 
-Deletes/clears go through the `Interactions` trait (`app/Livewire/Traits/Alert.php`) question dialog — `List/Index.php:151-171` (delete), `List/Trash.php:27-71` (clearAll/clearSelected); `Livewire/Users/Delete.php:31-40` is a renderless confirm component. Observed convention across all destructive actions.
+Alexa access tokens are masked before logging (`TokenResolver::mask`, `app/Services/Alexa/TokenResolver.php:26-39`; used in `AlexaSkillController.php:34,41`); Passport client id/secret live only in env (`config/alexa.php:54-63`); `storage/oauth-*.key` contents are never documented or exposed. Covered by `tests/Feature/Alexa/TokenMaskingTest.php`.
 
-### 7. Never log or expose raw tokens
+### 7. Behavior changes ship with Pest tests mirroring structure
 
-`TokenResolver::mask()` reduces tokens to first 4 chars + length (`app/Services/Alexa/TokenResolver.php:26-39`); controller logs use it (`AlexaSkillController.php:34-41`). Covered by `tests/Feature/Alexa/TokenMaskingTest.php`. Passport keys (`storage/oauth-private.key`) are never versioned or documented.
+Alexa tests in `tests/Feature/Alexa/` (e.g. `QuantityUnitExtractorTest`, rewritten `AdicionarItemIntentTest`, `InteractionModelTest`), Livewire in `tests/Feature/Livewire/`, request building via `tests/Support/AlexaRequestFactory.php`. Enforced socially — the CI gate `composer ci` runs Pint test-mode + PHPStan + Pest (`composer.json:81-86`); no CI workflow files exist.
 
-### 8. Behavior changes come with Pest tests mirroring structure
+### 8. PSR-12 formatting via Pint
 
-Tests extend `Tests\TestCase` + `RefreshDatabase` (`tests/Pest.php`); Alexa tests use `tests/Support/AlexaRequestFactory.php` and fixtures in `tests/Fixtures/Alexa/`; HTTP test payload construction goes through factories (`database/factories/{ItemFactory,UserFactory}.php`), not inline arrays. No formal enforcement beyond review + `composer ci`.
+`pint.json` preset `psr12`; format with `./vendor/bin/pint`. `.editorconfig` governs editor settings.
 
 ## Related documents
 
-- [tech_stack.md](tech_stack.md) — lint/analysis tool versions and commands
-- [domain_rules.md](domain_rules.md) — the business rules these guidelines encode
-- [api_contracts.md](api_contracts.md) — wire API and envelope shapes
+- [tech_stack.md](tech_stack.md) — tool versions and command stack
+- [domain_rules.md](domain_rules.md) — the business rules these patterns encode
+- [api_contracts.md](api_contracts.md) — route and payload contracts

@@ -6,101 +6,113 @@
 
 ### Style
 
-Layered Laravel 12 monolith: Livewire 3 components as web UI layer, a service layer under `app/Services/` (Alexa, Items, Oauth) holding business logic, Eloquent models + SQLite for persistence, and event broadcasting for realtime cross-client sync. Derived from the TallStackUI starter kit (`composer.json:3-5`).
+Monolithic Laravel 12 MVC + Livewire 3 component tree for web, with a hexagonal-style Alexa service layer (controller → verifier/dispatcher → intent handlers → shared domain service) grafted on for the voice surface.
 
 ### Directory layout
 
 ```
 app/
-  Events/ListItemMutated.php          # ShouldBroadcast, private channel list.{userId}
-  Http/Controllers/                   # AlexaSkillController + Auth controllers
-  Http/Middleware/                   # NoCacheMiddleware, VerifyAlexaRequest
-  Http/Requests/Auth/LoginRequest.php # login + lockout rate limiting
-  Livewire/List/{Index,Trash}.php     # list CRUD + trash restore/clear
-  Livewire/User/{Profile,ConnectedDevices}.php
-  Livewire/Users/{Index,Create,Update,Delete}.php  # admin user management
-  Livewire/Traits/Alert.php          # TallStackUI dialog helper
-  Models/{Item,User}.php              # Eloquent (SoftDeletes, HasRoles, HasApiTokens)
-  Providers/AppServiceProvider.php    # Passport setup + 'alexa' rate limiter
-  Services/Alexa/                     # IntentDispatcher, RequestVerifier, TokenResolver,
-                                      # AlexaResponse, Speech, IntentHandlers/
-  Services/Items/UpsertItem.php       # shared web+alexa upsert/merge
-  Services/Oauth/AccessTokenResponse.php  # adds 'scope' to Passport token JSON
-  View/Components/                   # AppLayout, GuestLayout
-config/                               # alexa, auth (guard api=passport), livewire, passport,
-                                      # permission, reverb, laravelpwa
-database/migrations/                  # users, cache, jobs, items, permission, oauth_* (Passport)
-database/seeders/RoleSeeder.php       # roles 'user' and 'admin'
-resources/skill/interaction-model.json # Alexa interaction model (8 intents)
-resources/js/                         # app.js, bootstrap.js (Echo + Reverb broadcaster)
-resources/views/                      # auth, layouts, listBuy, livewire/, vendor/passport
-routes/                               # web.php, api.php, auth.php, channels.php, console.php
-tests/                                # Pest; Feature/{Alexa,Auth,Broadcast,Events,Livewire,Oauth,Services},
-                                      # Fixtures/Alexa (certs), Support/AlexaRequestFactory.php
-docs/skill/                           # hand-written Alexa ops docs (alexa-setup, e2e checklist)
-public/serviceworker.js               # PWA service worker (silviolleite/laravelpwa)
+  Events/ListItemMutated.php          # ShouldBroadcast on private list.{userId}
+  Http/
+    Controllers/
+      AlexaSkillController.php       # POST /api/alexa entrypoint
+      Auth/                           # Breeze session auth controllers
+    Middleware/
+      NoCacheMiddleware.php          # alias 'nocache' on guest auth routes
+      VerifyAlexaRequest.php         # Alexa signature/cert gate
+    Requests/Auth/LoginRequest.php
+  Livewire/
+    List/{Index,Trash}.php           # shopping list UI + soft-delete trash
+    User/{ConnectedDevices,Profile}   # Passport token mgmt, profile
+    Users/{Create,Delete,Index,Update} # admin CRUD, role:admin
+    Traits/Alert.php
+  Models/{Item,User}.php             # Item soft deletes; User HasApiTokens
+  Providers/AppServiceProvider.php   # Passport config + 'alexa' rate limiter
+  Services/
+    Alexa/
+      AlexaResponse.php              # SSML response envelope builder
+      IntentDispatcher.php           # intent name → handler match
+      QuantityUnitExtractor.php      # free-text → quantity/unit/product
+      RequestVerifier.php            # signature + cert chain + timestamp + appId
+      Speech.php                     # pt-BR strings, invocation 'minha lista l. g. f.'
+      TokenResolver.php              # Passport token → User, scope checks, masking
+      IntentHandlers/{AdicionarItem,ListarItens,MarcarComprado,RemoverItem}.php
+    Items/UpsertItem.php             # shared web+alexa upsert/merge
+    Oauth/AccessTokenResponse.php    # Passport token JSON shape
+  View/Components/{AppLayout,GuestLayout}
+config/                              # alexa, auth, passport, reverb, permission, livewire, laravelpwa
+database/
+  migrations/                        # users/cache/jobs, items (+source/original_text/unit), permission, oauth_* Passport
+  seeders/RoleSeeder.php             # 'user','admin'
+docs/
+  agents/                           # this generated tree
+  skill/                             # hand-written ops docs (not pipeline-owned)
+resources/
+  js/                                # Echo bootstrap, list reconcile listener
+  skill/interaction-model.json        # Alexa pt-BR model, single slot 'item'
+  views/                             # Blade + Livewire views
+routes/{api,web,auth,channels,console}.php
+tests/
+  Feature/{Alexa,Auth,Broadcast,Events,Livewire,Oauth}
+  Fixtures/Alexa/                    # cert chain + private key for signature tests
+  Support/AlexaRequestFactory.php
 ```
 
 ### Layer responsibilities
 
 | Layer | Owns | Does NOT own |
 |---|---|---|
-| Livewire components (`app/Livewire/`) | Form state, validation, TallStackUI dialogs, dispatching/broadcast wiring | Business merge logic (delegates to `UpsertItem`) |
-| HTTP layer (`app/Http/`) | Request parsing, auth/verification middleware, status-code mapping (400/401/403/500) | Intent logic, persistence |
-| Services (`app/Services/`) | Alexa intent routing/handling, request verification, token/scope resolution, item upsert/merge, OAuth token response shape | HTTP responses (return arrays/`Item`), routing |
-| Models (`app/Models/`) | Fillable/casts, SoftDeletes, roles, API tokens | Validation |
-| Events (`app/Events/`) | Broadcast payload + channel | Mutating state |
-| Frontend (`resources/js`, views) | Echo subscription, `reconcile()` on receive, rendering | Data mutation |
+| HTTP (`app/Http`) | Request parsing, middleware gating, JSON responses | Business rules, persistence logic |
+| Livewire (`app/Livewire`) | Web UI state, validation, user dialogs | Direct item-merge arithmetic (delegates to `UpsertItem`) |
+| Alexa services (`app/Services/Alexa`) | Request verification, token/scope resolution, intent dispatch, free-text quantity/unit extraction, speech/response building | Web UI, item persistence (delegates to `UpsertItem`) |
+| Shared domain (`app/Services/Items`) | Product normalization, create-vs-merge decision, quantity floor | HTTP/Livewire/Alexa concerns |
+| Models (`app/Models`) | Fillable, soft deletes, `HasApiTokens` | Query orchestration |
+| Broadcast (`app/Events`, `routes/channels.php`) | Channel naming, payload shape | Persistence |
 
 ### External integration points
 
 | System | Client/config | Notes |
 |---|---|---|
-| Amazon Alexa | `routes/api.php:7-10`, `config/alexa.php` | POST `/api/alexa`; signed requests verified by `VerifyAlexaRequest`; cert chain fetched from `s3.amazonaws.com` allowlist and cached 24 h |
-| Laravel Passport | `config/auth.php` (guard `api`, driver `passport`), `app/Providers/AppServiceProvider.php:21-30` | Account linking; tokens expire 60 min, refresh 10 years; scopes `lista:read`/`lista:write` |
-| Laravel Reverb | `config/reverb.php`, `resources/js/bootstrap.js` | Websocket broadcaster for `ListItemMutated`; `composer dev` runs `reverb:start` (`composer.json:76`) |
-| Spatie Permission | `config/permission.php`, `database/seeders/RoleSeeder.php` | Roles `user`/`admin`; `role:admin` alias in `bootstrap/app.php:19` |
-| PWA | `public/serviceworker.js`, `config/laravelpwa.php` | silviolleite/laravelpwa package |
+| Alexa service | `routes/api.php:7-10`, `config/alexa.php` | Signed JSON; `application_id` from `env('ALEXA_SKILL_ID')` (`config/alexa.php:15`) |
+| Amazon S3 cert chain | `RequestVerifier::fetchCertificateChain` HTTP GET, 5s timeout, cached 24h (`app/Services/Alexa/RequestVerifier.php:99-128`) | Host restricted to `s3.amazonaws.com`, path `/echo.api/` (`:63-97`) |
+| Passport OAuth2 | `app/Providers/AppServiceProvider.php:21-30` | Access token 60min, refresh 10 years, scopes `lista:read`/`lista:write` |
+| Reverb WebSocket | `config/reverb.php`, `resources/js/bootstrap.js` | Private channel `list.{userId}`, auth in `routes/channels.php:6` |
 
-### Macro flow: ListItemMutated realtime sync
-
-```
-[Web: Livewire save/toggle/delete]        [Alexa: IntentHandler]
-            |                                      |
-            |  both mutate Item via UpsertItem / direct update
-            v                                      v
-        event(ListItemMutated {id, product, quantity, finish, action, userId})
-            |
-            v
-   PrivateChannel('list.{userId}')  (app/Events/ListItemMutated.php:23-26)
-            |
-            v
-      Reverb websocket server  (BROADCAST_CONNECTION=reverb)
-            |
-            v
-   Browser Echo.private(`list.${userId}`)
-   .listen('ListItemMutated', () => $wire.reconcile())
-            |
-            v
-   Livewire re-reads list; both clients converge
-```
-
-### Macro flow: Alexa request path
+### Macro flow: Alexa voice mutation → web realtime reconcile
 
 ```
-Alexa cloud --POST /api/alexa (signed JSON)-->
-  VerifyAlexaRequest (signature, cert chain, timestamp ±150s, applicationId)
-    -> throttle:alexa (per-token 60/min sha256 + per-IP 1000/min)
-    -> AlexaSkillController.handle
-         -> JSON body guard (400)
-         -> TokenResolver.resolve (Passport api guard) -> User | 401
-         -> scope check (lista:read [+ lista:write for mutations]) | 403
-         -> IntentDispatcher.match(intent) -> IntentHandler
-         -> AlexaResponse envelope (SSML, pt-BR) -> 200
+Echo device
+   |  "adiciona dois pacotes de arroz"
+   v
+POST /api/alexa  (Signature + SignatureCertChainUrl headers)
+   |
+   v
+VerifyAlexaRequest -> RequestVerifier.verify()
+   signature ok? cert chain (SAN echo.api.amazon.com, 24h cache) ok?
+   timestamp +/-150s? applicationId == env ALEXA_SKILL_ID?
+   |
+   v
+throttle:alexa  (60/min per sha256 token, 1000/min per IP)
+   |
+   v
+AlexaSkillController.handle()
+   TokenResolver.resolve(accessToken) -> User (Passport guard 'api')
+   hasScopes: lista:read (+lista:write for mutation intents)
+   |
+   v
+IntentDispatcher -> AdicionarItem
+   slot 'item' raw text -> QuantityUnitExtractor
+   -> UpsertItem(source='alexa', originalText, unit)
+   -> ListItemMutated broadcast on private 'list.{userId}'
+   |
+   +--> SSML JSON response -> Echo speaks (pt-BR)
+   |
+   v
+Browser: Laravel Echo on 'list.{userId}' -> List\Index::reconcile() reloads items
 ```
 
 ## Related documents
 
-- [api_contracts.md](api_contracts.md) — endpoint table, Alexa envelopes, message payloads
-- [domain_rules.md](domain_rules.md) — merge, intent routing, scope, rate-limit rules
-- [tech_stack.md](tech_stack.md) — runtime, frameworks, tooling versions
+- [project_overview.md](project_overview.md) — purpose, consumers, end-to-end flow
+- [domain_rules.md](domain_rules.md) — parsing rules, intent/scope matrices, rate limits
+- [tech_stack.md](tech_stack.md) — runtime, frameworks, command stack

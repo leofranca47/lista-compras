@@ -6,81 +6,100 @@
 
 ### Overview
 
-The domain encodes: one shopping list per user, a single canonical item per (user, normalized product), quantity accumulation instead of duplication, purchase marking (`finish`), soft delete + trash lifecycle, two input sources (`web`, `alexa`) sharing one upsert path, and voice-specific access control (Passport scopes) plus voice-specific safety (request verification, dual rate limiting).
+- Concepts: per-user shopping list (`items`), voice-originated free text, product normalization, quantity merge, canonical units, soft-delete trash, Passport scopes, dual rate limiting, roles.
+- All rules below are implemented behavior, with the implementing file cited.
 
-### Item upsert and merge
+### Upsert/merge — same product never duplicates
 
-- Product is normalized with `mb_strtoupper(trim($product))`; lookup is by `product` + `user_id` (`app/Services/Items/UpsertItem.php:21-27`).
-- New item: `quantity = max(1, $quantity)`, persists `source` (`'web'|'alexa'`), `original_text`, `unit`; existing item: `quantity += max(1, $quantity)` (merge), returns `{item, isNew}` (`UpsertItem.php:29-47`).
-- Web edit path updates product/quantity and resets `finish = false`; create path delegates to `UpsertItem` (`app/Livewire/List/Index.php:41-118`).
-- Validation (web): `item` required|string, `quantity` required|integer|min:1, pt-BR messages (`List/Index.php:186-201`).
+`app/Services/Items/UpsertItem.php:21-42`
 
-### Quantity parsing (voice)
+- Product normalized: `mb_strtoupper(trim($product))`.
+- Lookup: `Item::whereProduct()->whereUserId()` — exact normalized match.
+- New item: created with `quantity = max(1, $quantity)`, plus `source`, `original_text`, `unit`.
+- Existing item: quantity **summed** (`$item->quantity + max(1, $quantity)`), never replaced; `source`/`original_text`/`unit` of the first write are kept.
+- Quantity floor: any quantity < 1 becomes 1 (also enforced in `QuantityUnitExtractor::normalizeQuantityValue`, `app/Services/Alexa/QuantityUnitExtractor.php:172-179`, and `AdicionarItem::parseQuantity`, `app/Services/Alexa/IntentHandlers/AdicionarItem.php:88-107`).
+- Web edit path (`itemId !== null` in `List\Index::save()`) is the one exception: it replaces quantity and resets `finish=false` (`app/Livewire/List/Index.php:45-59`).
 
-`parseQuantity` normalizes comma decimals, maps non-numeric or `< 1` to `1`, rounds (`app/Services/Alexa/IntentHandlers/AdicionarItem.php:82-101`). Speech distinguishes added vs merged: `Speech::itemAdded` vs `Speech::itemMerged` (total) (`AdicionarItem.php:61-65`, `app/Services/Alexa/Speech.php:37-76`).
+### Quantity/unit extraction from free text — `QuantityUnitExtractor`
 
-### Alexa intent routing matrix
+`app/Services/Alexa/QuantityUnitExtractor.php:75-126`
 
-| Intent | Handler | Behavior |
-|---|---|---|
-| `AdicionarItemIntent` | `IntentHandlers/AdicionarItem` | UpsertItem with `source='alexa'`, `originalText`, `unit` slot; fires `ListItemMutated` action `updated` |
-| `ListarItensIntent` | `IntentHandlers/ListarItens` | Reads list ordered `finish asc, id asc`; speech limited to first 10 items + remaining count (`ListarItens.php:13-34`) |
-| `RemoverItemIntent` | `IntentHandlers/RemoverItem` | Deletes by normalized product name; guards missing slot / not found; fires `deleted` (`RemoverItem.php:23-75`) |
-| `MarcarCompradoIntent` | `IntentHandlers/MarcarComprado` | Sets `finish=true` by normalized product; guards missing slot / not found / already purchased; fires `toggled` (`MarcarComprado.php:23-79`) |
-| `AMAZON.HelpIntent` | `AlexaResponse::help()` | pt-BR help speech, session stays open |
-| `AMAZON.StopIntent`, `AMAZON.CancelIntent` | `AlexaResponse::stop()` | Ends session |
-| `AMAZON.FallbackIntent` / default | `AlexaResponse::fallback()` | Reprompt with help (`IntentDispatcher.php:29-38`) |
+Rules, in order:
 
-Extend: add a handler class under `app/Services/Alexa/IntentHandlers/` + a `match` arm in `IntentDispatcher.php:29-38` + the intent in `resources/skill/interaction-model.json`.
-
-### Alexa scope enforcement matrix
-
-| Intent class | Required scopes |
+| Input token | Result |
 |---|---|
-| Mutation intents (`AdicionarItem`, `RemoverItem`, `MarcarComprado`) | `lista:read` + `lista:write` |
-| All others (read, Launch, help, fallback) | `lista:read` |
+| Written number 1–19 (incl. feminine `uma`, `duas`; both `catorze`/`quatorze`) | quantity = value, next token | (`:14-34,150-152`) |
+| `meio`/`meia` | quantity = 1 | (`:146-148`) |
+| Digits with decimal comma (`2,5`) or dot | parsed, then <1 → 1, else rounded, floor 1 | (`:140-144,172-179`) |
+| Tens 20–100 (`vinte`…`cem`, `cento`) | base value; compound `vinte e dois` = 22 (units ≤ 9 only) | (`:41-52,154-167`) |
+| Unit word right after quantity | canonical unit consumed | (`:97-101`) |
+| Optional `de` connector after quantity/unit | skipped | (`:103-105`) |
+| Nothing left after quantity+unit | product = the unit word itself, quantity = 1, unit = null | (`:109-119`) |
+| No leading quantity | quantity = null, product = original text | (`:88-90`) |
 
-Implemented in `app/Services/Alexa/TokenResolver.php:20-24,91-98` (`MUTATION_INTENTS`); enforcement at `app/Http/Controllers/AlexaSkillController.php:58-64` → 403 `'Escopo insuficiente.'`.
+- Tokens normalized via `Str::ascii` + `mb_strtolower` (`:181-184`).
+- 10 canonical units, singular/plural accepted → canonical: `quilo/quilos/kg/kgs → kg`, `pacote`, `caixa`, `litro`, `duzia → dúzia`, `garrafa`, `lata`, `saco`, `bandeja`, `unidade` (`:59-70`).
 
-### Alexa request verification
+### Alexa intent matrix
 
-`VerifyAlexaRequest` middleware: requires `Signature` + `SignatureCertChainUrl` headers; cert URL must be HTTPS, port 443, host `s3.amazonaws.com`, path prefix `/echo.api/`, no traversal/userinfo; chain parsed, validity dates checked, leaf cert SAN must be `echo.api.amazon.com`; signature verified (SHA256/SHA1) over the raw body; request timestamp within ±150 s (`config/alexa.php` `timestamp_tolerance`); `applicationId` compared with `hash_equals`; cert chain cached 24 h (`alexa.certificate.cache_ttl_hours`). Covered by `tests/Feature/Alexa/RequestVerificationTest.php`.
+`app/Services/Alexa/IntentDispatcher.php:29-38`, model `resources/skill/interaction-model.json`
 
-### Rate limiting
+| Intent | Slot(s) | Required scopes | Effect |
+|---|---|---|---|
+| `AdicionarItemIntent` | `item` (AMAZON.SearchQuery) only | read + write | Extract → UpsertItem(source='alexa') → broadcast `updated`; speech `itemAdded`/`itemMerged` |
+| `ListarItensIntent` | none | read | Items ordered `finish asc, id asc`, first 10 spoken, remainder summarized |
+| `RemoverItemIntent` | `item` | read + write | Match normalized product; soft-delete; broadcast `deleted` |
+| `MarcarCompradoIntent` | `item` | read + write | Set `finish=true` (idempotent — already finished → `itemAlreadyPurchased`); broadcast `toggled` |
+| `AMAZON.HelpIntent` | — | read | Help speech, session open |
+| `AMAZON.StopIntent` / `AMAZON.CancelIntent` | — | read | Farewell, `shouldEndSession=true` |
+| `AMAZON.FallbackIntent` / unknown | — | read | Fallback speech + help reprompt |
 
-- Alexa endpoint: `throttle:alexa` limiter — 60/min keyed by sha256 of the access token (or `anonymous:{ip}` when absent) + 1000/min per IP (`app/Providers/AppServiceProvider.php:32-49`, `config/alexa.php:80-83`). Covered by `tests/Feature/Alexa/RateLimitTest.php`.
-- Login: lockout via `RateLimiter` after 5 attempts, fires `Lockout` event (`app/Http/Requests/Auth/LoginRequest.php:44`).
+- Missing/empty `item` slot on any slotted intent → reprompt speech, no mutation (`AdicionarItem.php:31-37`, `RemoverItem.php:24-30`, `MarcarComprado.php:24-30`).
+- Mutation-intent scope list: `TokenResolver::MUTATION_INTENTS` (`app/Services/Alexa/TokenResolver.php:20-24,91-98`).
+- Model constraint: exactly 8 intents, `AdicionarItemIntent` with exactly 1 slot — no `quantidade`/`unidade` slots, no custom slot types; guarded by `tests/Feature/Alexa/InteractionModelTest.php:52-63`. Invocation name: `minha lista l. g. f.` (`interaction-model.json:4`, referenced in `Speech.php:9,14,24,29`).
 
-### Trash and delete lifecycle
+### Request verification chain — `VerifyAlexaRequest`/`RequestVerifier`
 
-- Items soft-delete (`app/Models/Item.php:11`); restore via `app/Livewire/List/Trash.php`.
-- `clearAll` deletes all user items, fires `cleared` per item + dispatches Livewire event `CLEAR::ALL`; `clearSelected` deletes only `finish=true` items + dispatches `CLEAR::SELECTED` — both behind confirm dialogs (`app/Livewire/List/Trash.php:27-71`).
-- `List/Index` reacts: `#[On('CLEAR::ALL')]` resets state; `#[On('CLEAR::SELECTED')]` filters out finished items (`app/Livewire/List/Index.php:173-184`).
-- Users hard-delete (no SoftDeletes on `User`), behind renderless confirm (`app/Livewire/Users/Delete.php:31-40`).
+`app/Services/Alexa/RequestVerifier.php:15-61`, config `config/alexa.php`
 
-### Roles and admin boundaries
+1. `Signature` + `SignatureCertChainUrl` headers present; cert URL must be https, port 443, host `s3.amazonaws.com`/`*.s3.amazonaws.com`, path prefix `/echo.api/`, no `..`/userinfo (`:63-97`).
+2. Cert chain fetched (5s timeout), cached 24h by URL hash (`:99-128`; `config/alexa.php:38-41`).
+3. Every cert in chain currently valid; leaf must carry SAN `echo.api.amazon.com`; chain verifies pairwise + self-signed root (`:155-188,210-226`).
+4. Body signature verifies against leaf public key, SHA256 then SHA1 fallback (`:228-249`).
+5. `request.timestamp` within ±150s (`:251-266`; `config/alexa.php:27`).
+6. `session.application.applicationId` matches `env('ALEXA_SKILL_ID')` via `hash_equals` (`:268-277`; `config/alexa.php:15`).
 
-- Spatie roles `user` and `admin` seeded by `RoleSeeder`, no permissions defined (`database/seeders/RoleSeeder.php:19-23`).
-- `/users` requires `role:admin` middleware (alias registered `bootstrap/app.php:19`) (`routes/web.php:15`).
-- Admin user table excludes self (`whereNotIn('id', [Auth::id()])`), searchable by name/email, sorted `created_at desc`, paginated 5/page with query string (`app/Livewire/Users/Index.php:38-53`).
-- User create: unique email, optional confirmed password min:8, role in `['admin','user']`, `email_verified_at=now()`, `assignRole` (`app/Livewire/Users/Create.php:48-70`). Update: unique email ignoring self, `syncRoles`, password kept when null (`Update.php:62-77`).
-- Self profile: name + optional confirmed password with `Password::defaults()`, `Hash::make` (`app/Livewire/User/Profile.php:33-49`).
+Failure at any step → request rejected before controller logic.
 
-### Connected devices / token lifecycle
+### Dual rate limiting
 
-- `ConnectedDevices` lists active (non-revoked, unexpired) Passport tokens filtered to the Alexa skill client (`config('alexa.client.id')`); `revoke()` revokes token + its refresh tokens, owner-scoped (`app/Livewire/User/ConnectedDevices.php:38-72`).
-- Passport: access tokens expire 60 min, refresh tokens 10 years; scopes `lista:read` ('Ler sua lista de compras') / `lista:write` ('Adicionar, remover e marcar itens da sua lista') (`app/Providers/AppServiceProvider.php:24-30`).
+`app/Providers/AppServiceProvider.php:32-49`, `config/alexa.php:80-83`
 
-### Caching boundary on auth pages
+- Per token: 60/min keyed `token:sha256(accessToken)` (or `anonymous:ip` when token absent).
+- Per IP: 1000/min keyed `ip:{ip}` (Amazon egress IPs are shared).
+- Overrides via env `ALEXA_RATE_LIMIT_PER_TOKEN`/`ALEXA_RATE_LIMIT_PER_IP` (defaults 60/1000, not listed in `.env.example`).
 
-`NoCacheMiddleware` (`Cache-Control: no-cache/no-store/max-age=0/must-revalidate`, `Pragma`, `Expires`) aliased `nocache` and applied to `/` and guest auth routes; covered by `tests/Feature/Auth/LoginNoCacheTest.php` (`app/Http/Middleware/NoCacheMiddleware.php:17-21`, `routes/web.php:10`, `routes/auth.php:7`).
+### Web list rules — `List\Index`
 
-### Unit pluralization (voice speech)
+`app/Livewire/List/Index.php`
 
-`Speech::pluralizeUnit`: quantity 1 keeps singular; `kg`/`g`/`l`/`ml` and units already ending in `s` unchanged; otherwise appends `s` (`app/Services/Alexa/Speech.php:137-152`).
+- Validation: `item` required string, `quantity` required integer min 1 (`:186-192`), pt-BR messages (`:194-201`).
+- `toggle()` flips `finish` and broadcasts `toggled` (`:120-141`).
+- `delete()` soft-deletes and broadcasts `deleted` (`:151-164`); restore via `List\Trash`.
+- `#[On('CLEAR::ALL')]` empties component state; `#[On('CLEAR::SELECTED')]` keeps only unfinished (`:173-184`).
+- `reconcile()` (Echo receive) reloads all items for the user (`:36-39,203-218`).
+
+### Auth, scopes, roles
+
+- Web: session guard; guest auth routes behind `nocache` middleware (`routes/web.php:10`, `bootstrap/app.php`).
+- Alexa/API: Passport guard `api` (`config/auth.php`); `TokenResolver` resolves `context.System.user.accessToken` → User, synthetic Bearer request when needed (`app/Services/Alexa/TokenResolver.php:41-86`).
+- Token lifetimes: access 60min, refresh 10 years (`app/Providers/AppServiceProvider.php:29-30`).
+- Scopes: `lista:read` "Ler sua lista de compras", `lista:write` "Adicionar, remover e marcar itens da sua lista" (`:24-27`); insufficient → 403 (`AlexaSkillController.php:62-64`).
+- Roles: Spatie `user`/`admin` seeded by `RoleSeeder`; `/users` requires `role:admin` (`routes/web.php:15`).
+- Missing access token → `LinkAccount` card response, session ends (`AlexaSkillController.php:48-50`, `AlexaResponse.php:61-68`).
 
 ## Related documents
 
-- [api_contracts.md](api_contracts.md) — envelopes and wire formats for these rules
-- [data_model.md](data_model.md) — items, users, Passport and permission tables
-- [architecture.md](architecture.md) — layering and realtime broadcast flow
+- [api_contracts.md](api_contracts.md) — envelopes and payload shapes for these rules
+- [data_model.md](data_model.md) — items table backing the merge rules
+- [architecture.md](architecture.md) — where each rule lives in the tree
