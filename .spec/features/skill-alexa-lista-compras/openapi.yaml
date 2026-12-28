@@ -1,0 +1,610 @@
+openapi: 3.1.0
+info:
+  title: skill-alexa-lista-compras — API
+  version: 1.1.0
+  description: >-
+    Contrato formal da skill Alexa pt-BR "minha lista de compras" do app Lista
+    de Compras (Laravel 12). Cobre o endpoint do pedido Alexa (CT-01) e a
+    superfície OAuth2 do Laravel Passport usada no account linking (CT-02).
+    RF-05..RF-09 e RF-12/RF-13 são comportamento das intents sobre esses
+    envelopes; RF-01 é o fluxo /oauth/authorize + /oauth/token abaixo.
+servers:
+  - url: https://lista.lgfsoft.com.br
+    description: Produção (HTTPS obrigatório com cadeia válida — RNF-05)
+
+tags:
+  - name: alexa
+    description: Endpoint consumido pela Amazon (skill custom pt-BR)
+  - name: oauth
+    description: Superfície OAuth2 Laravel Passport (account linking)
+
+paths:
+  /api/alexa:
+    post:
+      tags: [alexa]
+      operationId: handleAlexaRequest
+      summary: Processa um request Alexa assinado (CT-01)
+      description: >-
+        Endpoint sem CSRF, fora do Livewire. Verificação obrigatória antes de
+        qualquer processamento (RF-02, RNF-01): assinatura, timestamp (150s) e
+        applicationId — falha → 400 sem envelope Alexa. Sem accessToken → 200
+        com LinkAccountCard (RF-03). Token inválido/expirado → 401 sem
+        envelope; escopo insuficiente → 403 sem envelope (RF-04). Requests
+        válidos respondem sempre no envelope Alexa em pt-BR (RF-14).
+      parameters:
+        - $ref: '#/components/parameters/SignatureHeader'
+        - $ref: '#/components/parameters/SignatureCertChainUrlHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AlexaRequestEnvelope'
+            examples:
+              launchRequest:
+                summary: LaunchRequest (RF-10)
+                value:
+                  version: '1.0'
+                  session:
+                    new: true
+                    sessionId: amzn1.echo-api.session.0000000-0000-0000
+                    application:
+                      applicationId: amzn1.ask.skill.00000000-0000-0000-0000-000000000000
+                    user:
+                      userId: amzn1.ask.account.ABCDEF
+                  context:
+                    System:
+                      application:
+                        applicationId: amzn1.ask.skill.00000000-0000-0000-0000-000000000000
+                      user:
+                        userId: amzn1.ask.account.ABCDEF
+                      apiEndpoint: https://api.amazonalexa.com
+                  request:
+                    type: LaunchRequest
+                    requestId: amzn1.echo-api.request.0000000-0000-0000
+                    timestamp: '2026-12-28T12:00:00Z'
+                    locale: pt-BR
+              adicionarItemIntent:
+                summary: IntentRequest AdicionarItemIntent (RF-05, RF-06)
+                value:
+                  version: '1.0'
+                  session:
+                    new: false
+                    sessionId: amzn1.echo-api.session.0000000-0000-0000
+                    application:
+                      applicationId: amzn1.ask.skill.00000000-0000-0000-0000-000000000000
+                    user:
+                      userId: amzn1.ask.account.ABCDEF
+                  context:
+                    System:
+                      application:
+                        applicationId: amzn1.ask.skill.00000000-0000-0000-0000-000000000000
+                      user:
+                        userId: amzn1.ask.account.ABCDEF
+                        accessToken: eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.example
+                      apiEndpoint: https://api.amazonalexa.com
+                  request:
+                    type: IntentRequest
+                    requestId: amzn1.echo-api.request.0000000-0000-0000
+                    timestamp: '2026-12-28T12:00:05Z'
+                    locale: pt-BR
+                    intent:
+                      name: AdicionarItemIntent
+                      slots:
+                        item:
+                          name: item
+                          value: arroz
+                          confirmationStatus: NONE
+                        quantidade:
+                          name: quantidade
+                          value: '2'
+                          confirmationStatus: NONE
+                        unidade:
+                          name: unidade
+                          value: pacote
+                          confirmationStatus: NONE
+      responses:
+        '200':
+          description: >-
+            Request assinado e verificado. Sempre envelope Alexa — inclusive
+            token ausente (LinkAccountCard, RF-03), erros semânticos tratados
+            como fala (RF-08/RF-09 não encontrado, RF-05 validação) e
+            SessionEndedRequest sem outputSpeech (RF-10).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlexaResponseEnvelope'
+              examples:
+                confirmacaoAdicionar:
+                  summary: Confirmação de AdicionarItemIntent (RF-05)
+                  value:
+                    version: '1.0'
+                    response:
+                      outputSpeech:
+                        type: SSML
+                        ssml: <speak>Adicionei 2 pacotes de arroz à sua lista.</speak>
+                      shouldEndSession: false
+                linkAccountCard:
+                  summary: Sem accessToken (RF-03)
+                  value:
+                    version: '1.0'
+                    response:
+                      outputSpeech:
+                        type: SSML
+                        ssml: <speak>Você precisa vincular sua conta no aplicativo da Alexa.</speak>
+                      card:
+                        type: LinkAccount
+                      shouldEndSession: true
+        '400':
+          description: >-
+            Falha de verificação de assinatura, timestamp fora da tolerância
+            de 150s (RNF-01) ou applicationId divergente (RF-02). Sem envelope
+            Alexa; nenhum processamento de intent nem mutação em items.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: >-
+            accessToken inválido ou expirado (RF-04). Sem envelope Alexa — a
+            Amazon re-prompta o vínculo de conta.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: >-
+            Token válido com escopo insuficiente para a intent (RF-04 —
+            lista:read exigeido para leitura; lista:read + lista:write para
+            mutação). Sem envelope Alexa.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: >-
+            Rate limit excedido (RNF-03) — 60 req/min por token/usuário ou
+            1000 req/min por IP (guarda anti-DoS). Sem envelope Alexa.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /oauth/authorize:
+    get:
+      tags: [oauth]
+      operationId: oauthAuthorize
+      summary: Início do Authorization Code Grant (RF-01, CT-02, UI-02)
+      description: >-
+        Tela de consentimento em pt-BR exibida ao usuário dentro do fluxo de
+        account linking. Autentica por sessão web e apresenta client + escopos
+        com descrições em linguagem clara; autorizar → redirect com code;
+        negar → redirect com error=access_denied (UI-02).
+      parameters:
+        - name: client_id
+          in: query
+          required: true
+          schema:
+            type: string
+          description: client_id confidencial da skill registrado no Passport
+        - name: redirect_uri
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uri
+          description: Redirect URI da Amazon (pitangui/layla/…) copiada do Alexa Developer Console via env/config
+        - name: response_type
+          in: query
+          required: true
+          schema:
+            type: string
+            const: code
+        - name: scope
+          in: query
+          required: true
+          schema:
+            type: string
+            example: 'lista:read lista:write'
+          description: Escopos solicitados, separados por espaço
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Estado anti-CSRF devolvido pela Amazon no redirect
+      responses:
+        '302':
+          description: >-
+            Redirect para redirect_uri: sucesso → Location com code e state;
+            negação do usuário → Location com error=access_denied (UI-02).
+          headers:
+            Location:
+              description: redirect_uri com code&state ou error=access_denied&error_description
+              schema:
+                type: string
+                format: uri
+        '400':
+          description: Requisição OAuth malformada (client inválido, redirect_uri não registrada, scope inválido).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthError'
+
+  /oauth/token:
+    post:
+      tags: [oauth]
+      operationId: oauthToken
+      summary: Troca de code e refresh de token (RF-01, CT-02, RNF-02)
+      description: >-
+        Troca o authorization_code pelo access_token (+refresh_token) e
+        renova via refresh_token. Access token expira em 60 minutos; refresh
+        token de vida longa, válido até revogação pelo usuário (RNF-02,
+        UI-01). client_secret trafega apenas aqui (env, nunca versionado).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OAuthTokenRequest'
+      responses:
+        '200':
+          description: Tokens emitidos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+              example:
+                token_type: Bearer
+                expires_in: 3600
+                access_token: eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.example
+                refresh_token: def50200example
+                scope: 'lista:read lista:write'
+        '400':
+          description: Grant inválido — code expirado/inválido, redirect_uri divergente, grant_type não suportado, client inválido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthError'
+        '401':
+          description: Autenticação do client falhou (client_secret inválido).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthError'
+
+components:
+  parameters:
+    SignatureHeader:
+      name: Signature
+      in: header
+      required: true
+      schema:
+        type: string
+      description: Assinatura base64 do corpo bruto da requisição (RF-02)
+    SignatureCertChainUrlHeader:
+      name: SignatureCertChainUrl
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uri
+      description: URL HTTPS da cadeia de certificados da Amazon (RF-02)
+
+  schemas:
+    AlexaApplication:
+      type: object
+      required: [applicationId]
+      properties:
+        applicationId:
+          type: string
+          description: Deve igualar o applicationId da skill registrado em config (RF-02)
+
+    AlexaUser:
+      type: object
+      required: [userId]
+      properties:
+        userId:
+          type: string
+        accessToken:
+          type: string
+          description: Token OAuth do Passport (RF-04); ausente dispara LinkAccountCard (RF-03)
+
+    AlexaSession:
+      type: object
+      required: [new, sessionId, application, user]
+      properties:
+        new:
+          type: boolean
+        sessionId:
+          type: string
+        application:
+          $ref: '#/components/schemas/AlexaApplication'
+        user:
+          $ref: '#/components/schemas/AlexaUser'
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+
+    AlexaDevice:
+      type: object
+      properties:
+        deviceId:
+          type: string
+
+    AlexaSystem:
+      type: object
+      required: [application, user]
+      properties:
+        application:
+          $ref: '#/components/schemas/AlexaApplication'
+        user:
+          $ref: '#/components/schemas/AlexaUser'
+        apiEndpoint:
+          type: string
+        device:
+          $ref: '#/components/schemas/AlexaDevice'
+
+    AlexaContext:
+      type: object
+      required: [System]
+      properties:
+        System:
+          $ref: '#/components/schemas/AlexaSystem'
+
+    AlexaRequestBase:
+      type: object
+      required: [type, requestId, timestamp, locale]
+      properties:
+        type:
+          type: string
+        requestId:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+          description: Frescura obrigatória — tolerância máxima de 150s (RNF-01)
+        locale:
+          type: string
+          const: pt-BR
+
+    LaunchRequest:
+      allOf:
+        - $ref: '#/components/schemas/AlexaRequestBase'
+        - type: object
+          properties:
+            type:
+              type: string
+              const: LaunchRequest
+
+    AlexaSlot:
+      type: object
+      required: [name, confirmationStatus]
+      properties:
+        name:
+          type: string
+          enum: [item, quantidade, unidade]
+        value:
+          type: string
+          description: Valor resolvido do slot (texto falado)
+        confirmationStatus:
+          type: string
+          enum: [NONE, CONFIRMED, DENIED]
+
+    AlexaIntent:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          enum:
+            - AdicionarItemIntent
+            - ListarItensIntent
+            - RemoverItemIntent
+            - MarcarCompradoIntent
+            - AMAZON.HelpIntent
+            - AMAZON.StopIntent
+            - AMAZON.CancelIntent
+            - AMAZON.FallbackIntent
+        slots:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/AlexaSlot'
+
+    IntentRequest:
+      allOf:
+        - $ref: '#/components/schemas/AlexaRequestBase'
+        - type: object
+          required: [intent]
+          properties:
+            type:
+              type: string
+              const: IntentRequest
+            intent:
+              $ref: '#/components/schemas/AlexaIntent'
+            dialogState:
+              type: string
+              enum: [STARTED, IN_PROGRESS, COMPLETED]
+
+    SessionEndedRequest:
+      allOf:
+        - $ref: '#/components/schemas/AlexaRequestBase'
+        - type: object
+          properties:
+            type:
+              type: string
+              const: SessionEndedRequest
+            reason:
+              type: string
+              enum: [EXCEEDED_MAX_REPROMPTS, USER_INITIATED, ERROR]
+
+    AlexaRequestEnvelope:
+      type: object
+      required: [version, session, context, request]
+      properties:
+        version:
+          type: string
+          const: '1.0'
+        session:
+          $ref: '#/components/schemas/AlexaSession'
+        context:
+          $ref: '#/components/schemas/AlexaContext'
+        request:
+          oneOf:
+            - $ref: '#/components/schemas/LaunchRequest'
+            - $ref: '#/components/schemas/IntentRequest'
+            - $ref: '#/components/schemas/SessionEndedRequest'
+
+    SsmlSpeech:
+      type: object
+      required: [type, ssml]
+      properties:
+        type:
+          type: string
+          const: SSML
+        ssml:
+          type: string
+          description: Fala em pt-BR envolta em <speak>…</speak>
+
+    PlainTextSpeech:
+      type: object
+      required: [type, text]
+      properties:
+        type:
+          type: string
+          const: PlainText
+        text:
+          type: string
+          description: Fala em pt-BR
+
+    OutputSpeech:
+      oneOf:
+        - $ref: '#/components/schemas/SsmlSpeech'
+        - $ref: '#/components/schemas/PlainTextSpeech'
+
+    SimpleCard:
+      type: object
+      required: [type, title, content]
+      properties:
+        type:
+          type: string
+          const: Simple
+        title:
+          type: string
+        content:
+          type: string
+
+    LinkAccountCard:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          const: LinkAccount
+      description: Card de vínculo de conta exibido quando não há accessToken (RF-03)
+
+    Card:
+      oneOf:
+        - $ref: '#/components/schemas/SimpleCard'
+        - $ref: '#/components/schemas/LinkAccountCard'
+
+    Reprompt:
+      type: object
+      required: [outputSpeech]
+      properties:
+        outputSpeech:
+          $ref: '#/components/schemas/OutputSpeech'
+
+    AlexaResponse:
+      type: object
+      properties:
+        outputSpeech:
+          $ref: '#/components/schemas/OutputSpeech'
+        card:
+          $ref: '#/components/schemas/Card'
+        reprompt:
+          $ref: '#/components/schemas/Reprompt'
+        shouldEndSession:
+          type: boolean
+          description: true em Stop/Cancel e respostas finais; false em intents de conversa (RF-11)
+
+    AlexaResponseEnvelope:
+      type: object
+      required: [version, response]
+      properties:
+        version:
+          type: string
+          const: '1.0'
+        response:
+          $ref: '#/components/schemas/AlexaResponse'
+        sessionAttributes:
+          type: object
+          additionalProperties:
+            type: string
+
+    Error:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: Mensagem genérica, sem dados internos (RF-14)
+
+    OAuthTokenRequest:
+      type: object
+      required: [grant_type, client_id, client_secret]
+      properties:
+        grant_type:
+          type: string
+          enum: [authorization_code, refresh_token]
+        client_id:
+          type: string
+        client_secret:
+          type: string
+          description: Vindo de env — nunca versionado no repositório (CT-02)
+        redirect_uri:
+          type: string
+          format: uri
+        code:
+          type: string
+          description: Obrigatório quando grant_type=authorization_code
+        refresh_token:
+          type: string
+          description: Obrigatório quando grant_type=refresh_token
+
+    TokenResponse:
+      type: object
+      required: [token_type, expires_in, access_token, refresh_token, scope]
+      properties:
+        token_type:
+          type: string
+          const: Bearer
+        expires_in:
+          type: integer
+          const: 3600
+          description: Access token expira em 60 minutos (RNF-02)
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+          description: Vida longa — válido até revogação pelo usuário (RNF-02, UI-01)
+        scope:
+          type: string
+          example: 'lista:read lista:write'
+
+    OAuthError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          enum:
+            - invalid_request
+            - invalid_client
+            - invalid_grant
+            - invalid_scope
+            - unsupported_grant_type
+            - access_denied
+        error_description:
+          type: string
