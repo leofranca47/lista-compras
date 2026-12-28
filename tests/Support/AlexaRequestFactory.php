@@ -81,9 +81,14 @@ class AlexaRequestFactory
         ];
     }
 
-    public static function certChain(): string
+    public static function certChain(string $fixture = 'cert_chain.pem'): string
     {
-        return (string) file_get_contents(base_path('tests/Fixtures/Alexa/cert_chain.pem'));
+        return (string) file_get_contents(base_path('tests/Fixtures/Alexa/'.$fixture));
+    }
+
+    public static function wrongSanCertChain(): string
+    {
+        return self::certChain('cert_chain_wrong_san.pem');
     }
 
     public static function privateKey(): string
@@ -91,10 +96,28 @@ class AlexaRequestFactory
         return (string) file_get_contents(base_path('tests/Fixtures/Alexa/private.pem'));
     }
 
-    public static function sign(string $body, ?string $privateKey = null): string
+    public static function trustStorePath(): string
     {
+        return base_path('tests/Fixtures/Alexa/test-trust-store.pem');
+    }
+
+    public static function useTrustStore(string $path): void
+    {
+        config(['alexa.certificate.trust_store' => $path]);
+    }
+
+    public static function useTestTrustStore(): void
+    {
+        self::useTrustStore(self::trustStorePath());
+    }
+
+    public static function sign(
+        string $body,
+        ?string $privateKey = null,
+        int $algorithm = OPENSSL_ALGO_SHA1,
+    ): string {
         $key = $privateKey ?? self::privateKey();
-        openssl_sign($body, $signature, $key, OPENSSL_ALGO_SHA256);
+        openssl_sign($body, $signature, $key, $algorithm);
 
         return base64_encode($signature);
     }
@@ -111,21 +134,48 @@ class AlexaRequestFactory
      * @param  array<string, mixed>  $payload
      * @return array<string, string>
      */
-    public static function headers(array $payload, ?string $signature = null): array
-    {
+    public static function headers(
+        array $payload,
+        ?string $signature = null,
+        ?string $signature256 = null,
+        bool $includeSha1 = true,
+        bool $includeSha256 = false,
+    ): array {
         $body = self::body($payload);
 
-        return [
+        $headers = [
             'CONTENT_TYPE' => 'application/json',
-            'Signature' => $signature ?? self::sign($body),
             'SignatureCertChainUrl' => self::CERT_CHAIN_URL,
         ];
+
+        if ($includeSha1) {
+            $headers['Signature'] = $signature ?? self::sign($body, null, OPENSSL_ALGO_SHA1);
+        } elseif ($signature !== null) {
+            $headers['Signature'] = $signature;
+        }
+
+        if ($signature256 !== null) {
+            $headers['Signature-256'] = $signature256;
+        } elseif ($includeSha256) {
+            $headers['Signature-256'] = self::sign($body, null, OPENSSL_ALGO_SHA256);
+        }
+
+        return $headers;
     }
 
-    public static function fakeCertificateChain(): void
+    private static ?string $fakeChain = null;
+
+    public static function fakeCertificateChain(?string $chain = null): void
     {
-        Http::fake([
-            self::CERT_CHAIN_URL => Http::response(self::certChain(), 200),
-        ]);
+        self::useTestTrustStore();
+        self::$fakeChain = $chain ?? self::certChain();
+
+        Http::fake(function ($request) {
+            if ($request->url() === self::CERT_CHAIN_URL) {
+                return Http::response((string) self::$fakeChain, 200);
+            }
+
+            return Http::response('', 404);
+        });
     }
 }

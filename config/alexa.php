@@ -36,8 +36,11 @@ return [
     */
 
     'certificate' => [
-        'required_san' => 'echo.api.amazon.com',
+        'required_san' => 'echo-api.amazon.com',
         'cache_ttl_hours' => 24,
+        // Override opcional do bundle de CAs usado para ancorar a cadeia.
+        // Null usa openssl.cafile ou o trust store padrão do SO/PHP.
+        'trust_store' => env('ALEXA_CERT_TRUST_STORE'),
     ],
 
     /*

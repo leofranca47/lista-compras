@@ -12,52 +12,68 @@ use Throwable;
 
 class RequestVerifier
 {
-    public function verify(Request $request): bool
+    public function verify(Request $request): VerificationResult
     {
-        $signature = $request->header('Signature');
         $certChainUrl = $request->header('SignatureCertChainUrl');
+        $signature = $request->header('Signature');
+        $signature256 = $request->header('Signature-256');
 
-        if (! is_string($signature) || $signature === '') {
-            return false;
+        $hasSignature = (is_string($signature) && trim($signature) !== '')
+            || (is_string($signature256) && trim($signature256) !== '');
+
+        if (! is_string($certChainUrl) || trim($certChainUrl) === '' || ! $hasSignature) {
+            return VerificationResult::fail(VerificationResult::MISSING_HEADERS);
         }
 
-        if (! is_string($certChainUrl) || ! $this->isAllowedCertChainUrl($certChainUrl)) {
-            return false;
+        if (! $this->isAllowedCertChainUrl($certChainUrl)) {
+            return VerificationResult::fail(VerificationResult::CERT_URL_INVALID);
         }
 
         $rawBody = $request->getContent();
 
         if ($rawBody === '') {
-            return false;
+            return VerificationResult::fail(VerificationResult::EMPTY_BODY);
         }
 
         $chain = $this->fetchCertificateChain($certChainUrl);
 
         if ($chain === null) {
-            return false;
+            return VerificationResult::fail(VerificationResult::CHAIN_FETCH_FAILED);
         }
 
         $certificates = $this->parseCertificates($chain);
 
-        if ($certificates === [] || ! $this->isValidCertificateChain($certificates)) {
-            return false;
+        if ($certificates === []) {
+            return VerificationResult::fail(VerificationResult::CHAIN_INVALID);
         }
 
-        if (! $this->isValidSignature($rawBody, $signature, $certificates[0])) {
-            return false;
+        if (! $this->hasRequiredSan($certificates[0])) {
+            return VerificationResult::fail(VerificationResult::SAN_MISMATCH);
+        }
+
+        if (! $this->isValidCertificateChain($certificates)) {
+            return VerificationResult::fail(VerificationResult::CHAIN_INVALID);
+        }
+
+        if (! $this->isValidSignature($rawBody, $signature, $signature256, $certificates[0])) {
+            return VerificationResult::fail(VerificationResult::SIGNATURE_INVALID);
         }
 
         $payload = json_decode($rawBody, true);
 
         if (! is_array($payload)) {
-            return false;
+            return VerificationResult::fail(VerificationResult::INVALID_PAYLOAD);
         }
 
         if (! $this->isTimestampFresh(data_get($payload, 'request.timestamp'))) {
-            return false;
+            return VerificationResult::fail(VerificationResult::TIMESTAMP_EXPIRED);
         }
 
-        return $this->matchesApplicationId(data_get($payload, 'session.application.applicationId'));
+        if (! $this->matchesApplicationId(data_get($payload, 'session.application.applicationId'))) {
+            return VerificationResult::fail(VerificationResult::APPLICATION_ID_MISMATCH);
+        }
+
+        return VerificationResult::ok();
     }
 
     private function isAllowedCertChainUrl(string $url): bool
@@ -161,10 +177,6 @@ class RequestVerifier
                 return false;
             }
 
-            if ($index === 0 && ! $this->hasRequiredSan($certificate)) {
-                return false;
-            }
-
             if ($index < $count - 1) {
                 $issuerKey = @openssl_pkey_get_public($certificates[$index + 1]);
 
@@ -178,13 +190,58 @@ class RequestVerifier
             }
         }
 
-        $rootKey = @openssl_pkey_get_public($certificates[$count - 1]);
+        return $this->isAnchoredInTrustStore($certificates[$count - 1]);
+    }
 
-        if (! $rootKey instanceof OpenSSLAsymmetricKey) {
+    /**
+     * Ancora a cadeia numa raiz confiável do trust store do sistema.
+     *
+     * A cadeia real da Amazon termina no Amazon Root CA 1, que é assinado pelo
+     * Starfield Services Root CA - G2 e não vem no arquivo baixado. Exigir que
+     * o último cert do arquivo seja autoassinado rejeitaria requisições
+     * legítimas; a âncora correta é o bundle de CAs do SO/PHP (ou o override
+     * configurado em alexa.certificate.trust_store).
+     */
+    private function isAnchoredInTrustStore(OpenSSLCertificate $certificate): bool
+    {
+        $trustStore = $this->resolveTrustStorePath();
+
+        if ($trustStore === null) {
             return false;
         }
 
-        return @openssl_x509_verify($certificates[$count - 1], $rootKey) === 1;
+        return @openssl_x509_checkpurpose($certificate, X509_PURPOSE_ANY, [$trustStore]) === true;
+    }
+
+    private function resolveTrustStorePath(): ?string
+    {
+        $configured = config('alexa.certificate.trust_store');
+
+        if (is_string($configured) && trim($configured) !== '') {
+            return is_readable($configured) ? $configured : null;
+        }
+
+        $iniCafile = ini_get('openssl.cafile');
+
+        if (is_string($iniCafile) && trim($iniCafile) !== '') {
+            return is_readable($iniCafile) ? $iniCafile : null;
+        }
+
+        $locations = openssl_get_cert_locations();
+
+        $defaultCertFile = $locations['default_cert_file'] ?? null;
+
+        if (is_string($defaultCertFile) && $defaultCertFile !== '' && is_readable($defaultCertFile)) {
+            return $defaultCertFile;
+        }
+
+        $defaultCertDir = $locations['default_cert_dir'] ?? null;
+
+        if (is_string($defaultCertDir) && $defaultCertDir !== '' && is_dir($defaultCertDir)) {
+            return $defaultCertDir;
+        }
+
+        return null;
     }
 
     private function isCertificateCurrent(OpenSSLCertificate $certificate): bool
@@ -216,7 +273,7 @@ class RequestVerifier
         }
 
         $san = $parsed['extensions']['subjectAltName'] ?? '';
-        $requiredSan = (string) config('alexa.certificate.required_san', 'echo.api.amazon.com');
+        $requiredSan = (string) config('alexa.certificate.required_san', 'echo-api.amazon.com');
 
         if (! is_string($san)) {
             return false;
@@ -225,21 +282,34 @@ class RequestVerifier
         return preg_match('/(?:^|,\s*)DNS:'.preg_quote($requiredSan, '/').'(?:\s*,|$)/i', $san) === 1;
     }
 
-    private function isValidSignature(string $body, string $signatureHeader, OpenSSLCertificate $certificate): bool
-    {
-        $signature = base64_decode($signatureHeader, true);
-
-        if ($signature === false || $signature === '') {
-            return false;
-        }
-
+    private function isValidSignature(
+        string $body,
+        mixed $signatureHeader,
+        mixed $signature256Header,
+        OpenSSLCertificate $certificate,
+    ): bool {
         $publicKey = @openssl_pkey_get_public($certificate);
 
         if (! $publicKey instanceof OpenSSLAsymmetricKey) {
             return false;
         }
 
-        foreach ([OPENSSL_ALGO_SHA256, OPENSSL_ALGO_SHA1] as $algorithm) {
+        $candidates = [
+            [$signatureHeader, OPENSSL_ALGO_SHA1],
+            [$signature256Header, OPENSSL_ALGO_SHA256],
+        ];
+
+        foreach ($candidates as [$headerValue, $algorithm]) {
+            if (! is_string($headerValue) || trim($headerValue) === '') {
+                continue;
+            }
+
+            $signature = base64_decode($headerValue, true);
+
+            if ($signature === false || $signature === '') {
+                continue;
+            }
+
             if (@openssl_verify($body, $signature, $publicKey, $algorithm) === 1) {
                 return true;
             }
