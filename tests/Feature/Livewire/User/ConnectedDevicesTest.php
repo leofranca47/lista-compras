@@ -18,7 +18,7 @@ beforeEach(function () {
 function connectedDevicesSkillClient(): array
 {
     $client = app(ClientRepository::class)->createAuthorizationCodeGrantClient(
-        name: 'Skill Alexa Minha Lista de Compras',
+        name: 'Alexa Lista de Compras LGF',
         redirectUris: ['https://pitangui.amazon.com/api/oauth2/callback'],
         confidential: true,
     );
@@ -76,7 +76,7 @@ it('lists only active tokens belonging to the logged-in user', function () {
     $component = Livewire::test(ConnectedDevices::class)
         ->assertStatus(200)
         ->assertViewIs('livewire.user.connected-devices')
-        ->assertSee('Skill Alexa Minha Lista de Compras')
+        ->assertSee('Alexa Lista de Compras LGF')
         ->assertSee('Revogar')
         ->assertDontSee($otherToken->id);
 
@@ -116,9 +116,9 @@ it('revokes a token, removes it from the listing and invalidates the token on th
     $this->actingAs($owner);
 
     Livewire::test(ConnectedDevices::class)
-        ->assertSee('Skill Alexa Minha Lista de Compras')
+        ->assertSee('Alexa Lista de Compras LGF')
         ->call('revoke', $token->id)
-        ->assertDontSee('Skill Alexa Minha Lista de Compras')
+        ->assertDontSee('Alexa Lista de Compras LGF')
         ->assertSee('Nenhum dispositivo conectado');
 
     expect($token->refresh()->revoked)->toBeTrue();

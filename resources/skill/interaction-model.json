@@ -1,7 +1,7 @@
 {
   "interactionModel": {
     "languageModel": {
-      "invocationName": "minha lista de compras",
+      "invocationName": "minha lista l. g. f.",
       "intents": [
         {
           "name": "AdicionarItemIntent",
@@ -11,27 +11,14 @@
               "type": "AMAZON.SearchQuery",
               "confirmationRequired": false,
               "elicitationRequired": false
-            },
-            {
-              "name": "quantidade",
-              "type": "AMAZON.NUMBER",
-              "confirmationRequired": false,
-              "elicitationRequired": false
-            },
-            {
-              "name": "unidade",
-              "type": "LISTA_UNIDADE",
-              "confirmationRequired": false,
-              "elicitationRequired": false
             }
           ],
           "samples": [
             "adiciona {item}",
             "adiciona {item} na lista",
-            "adiciona {quantidade} {item}",
             "coloca {item} na lista",
-            "coloca {quantidade} {unidade} de {item} na lista",
-            "adiciona {quantidade} {unidade} de {item} à minha lista de compras"
+            "adiciona {item} à minha lista",
+            "coloca {item} na minha lista"
           ]
         },
         {
@@ -40,8 +27,8 @@
           "samples": [
             "o que tem na minha lista",
             "lê minha lista",
-            "ler minha lista de compras",
-            "o que tem na lista de compras"
+            "ler minha lista",
+            "o que tem na lista"
           ]
         },
         {
@@ -57,7 +44,7 @@
           "samples": [
             "remove {item} da lista",
             "tira {item}",
-            "remove {item} da minha lista de compras"
+            "remove {item} da minha lista"
           ]
         },
         {
@@ -88,55 +75,6 @@
         },
         {
           "name": "AMAZON.FallbackIntent"
-        }
-      ],
-      "types": [
-        {
-          "name": "LISTA_UNIDADE",
-          "values": [
-            {
-              "name": {
-                "value": "kg",
-                "synonyms": [
-                  "quilo",
-                  "quilos"
-                ]
-              }
-            },
-            {
-              "name": {
-                "value": "pacote",
-                "synonyms": [
-                  "pacotes"
-                ]
-              }
-            },
-            {
-              "name": {
-                "value": "caixa",
-                "synonyms": [
-                  "caixas"
-                ]
-              }
-            },
-            {
-              "name": {
-                "value": "litro",
-                "synonyms": [
-                  "litros"
-                ]
-              }
-            },
-            {
-              "name": {
-                "value": "dúzia",
-                "synonyms": [
-                  "duzias",
-                  "dúzias"
-                ]
-              }
-            }
-          ]
         }
       ]
     }

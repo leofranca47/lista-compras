@@ -96,3 +96,18 @@ it('centralizes the Portuguese speech strings', function () {
         ->and(Speech::itemMerged('arroz', 2, 3))->toContain('já estava')
         ->and(Speech::listItems([['product' => 'ARROZ', 'quantity' => 2]], 3))->toContain('e mais 3 itens');
 });
+
+it('cites the new invocation in welcome, help, fallback and linkAccount speeches', function () {
+    $invocation = 'minha lista l. g. f.';
+
+    expect(Speech::welcome())->toContain($invocation)
+        ->and(Speech::help())->toContain($invocation)
+        ->and(Speech::fallback())->toContain($invocation)
+        ->and(Speech::linkAccount())->toContain($invocation);
+});
+
+it('never contains the exact old invocation phrase in Speech.php', function () {
+    $contents = (string) file_get_contents(app_path('Services/Alexa/Speech.php'));
+
+    expect(mb_strtolower($contents))->not->toContain('minha lista de compras');
+});

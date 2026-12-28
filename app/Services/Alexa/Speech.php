@@ -6,12 +6,12 @@ class Speech
 {
     public static function welcome(): string
     {
-        return 'Olá! Eu sou sua lista de compras. Você pode adicionar itens, como adicionar dois pacotes de arroz, ou pedir para ler sua lista.';
+        return 'Olá! Eu sou a skill minha lista l. g. f. Você pode adicionar itens, como adicionar dois pacotes de arroz, ou pedir para ler sua lista de compras.';
     }
 
     public static function help(): string
     {
-        return 'Você pode adicionar itens dizendo, por exemplo, adicione arroz, ou pedir para ler sua lista de compras.';
+        return 'Você pode adicionar itens dizendo, por exemplo, adicione arroz, ou pedir para ler sua lista de compras. Para começar, diga minha lista l. g. f.';
     }
 
     public static function stop(): string
@@ -21,12 +21,12 @@ class Speech
 
     public static function fallback(): string
     {
-        return 'Desculpe, não entendi. Você pode adicionar itens ou pedir para ler sua lista de compras.';
+        return 'Desculpe, não entendi. Diga minha lista l. g. f. para adicionar itens ou pedir para ler sua lista de compras.';
     }
 
     public static function linkAccount(): string
     {
-        return 'Você precisa vincular sua conta no aplicativo da Alexa para usar a lista de compras.';
+        return 'Você precisa vincular sua conta no aplicativo da Alexa para usar a skill minha lista l. g. f.';
     }
 
     public static function missingItem(): string

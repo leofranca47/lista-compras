@@ -1,4 +1,4 @@
-# Checklist E2E — Fase A da Skill Alexa ("minha lista de compras")
+# Checklist E2E — Fase A da Skill Alexa ("minha lista l. g. f.")
 
 Gate manual da Fase A do SPEC `skill-alexa-lista-compras`. Executar após o
 procedimento de configuração em `docs/skill/alexa-setup.md`.
@@ -10,7 +10,7 @@ procedimento de configuração em `docs/skill/alexa-setup.md`.
 - [x] `php artisan passport:keys` executado; chaves presentes em `storage/` e
       nunca versionadas.
 - [x] `composer ci` verde (`pint --test`, `phpstan analyse`, `pest --parallel`).
-- [x] `.env` de produção contém `ALEXA_SKILL_APPLICATION_ID`,
+- [x] `.env` de produção contém `ALEXA_SKILL_ID`,
       `ALEXA_SKILL_CLIENT_ID`, `ALEXA_SKILL_CLIENT_SECRET` e as três redirect
       URIs copiadas do Alexa Developer Console (nenhum segredo no repositório).
 - [x] Client confidencial da skill criado no Passport com as redirect URIs do
@@ -19,7 +19,7 @@ procedimento de configuração em `docs/skill/alexa-setup.md`.
 ## 1. Alexa Developer Console
 
 - [x] Skill customizada criada em Português (Brasil), invocação
-      **"minha lista de compras"**.
+      **"minha lista l. g. f."**.
 - [x] Modelo de interação de `resources/skill/interaction-model.json` importado
       e build concluído, contendo as 8 intents (4 custom + 4 built-in).
 - [x] Endpoint configurado como **HTTPS**:
@@ -43,7 +43,7 @@ procedimento de configuração em `docs/skill/alexa-setup.md`.
 
 Resultado observado: o fluxo de account linking concluiu com o vínculo ativo
 no app Alexa; a tela de consentimento exibiu "Lista de Compras", o client
-"Skill Alexa Minha Lista de Compras" e os escopos `lista:read` e `lista:write`
+"Alexa Lista de Compras LGF" e os escopos `lista:read` e `lista:write`
 em pt-BR. O caminho de negação retornou `access_denied` sem criar vínculo.
 
 ## 3. Testes de voz no Echo real
@@ -52,9 +52,9 @@ Registrar o resultado observado de cada comando no dispositivo físico.
 
 | # | Comando de voz / ação | Resultado esperado | Resultado observado | Status |
 |---|---|---|---|---|
-| 1 | "Alexa, abrir minha lista de compras" | Saudação em pt-BR (LaunchRequest) descrevendo ações possíveis na lista; `shouldEndSession=false`. | Echo respondeu em pt-BR: "Olá! Eu sou sua lista de compras. Você pode adicionar itens, como adicionar dois pacotes de arroz, ou pedir para ler sua lista." A sessão permaneceu aberta (`shouldEndSession=false`). | [x] Aprovado / [ ] Reprovado |
-| 2 | "Alexa, pergunta para minha lista de compras adicionar 2 pacotes de arroz" | Resposta falada em pt-BR contendo item e quantidade (ex.: "Adicionei 2 ... de arroz à sua lista."); item criado no banco do dono do token com `source='alexa'` e `original_text` preservado. | Echo respondeu em pt-BR: "Adicionei 2 unidades de arroz à sua lista." Item criado na conta do dono do token com `product='ARROZ'`, `quantity=2`, `source='alexa'` e `original_text='arroz'` (slot de unidade ausente na Fase A). | [x] Aprovado / [ ] Reprovado |
-| 3 | "Alexa, pergunta para minha lista de compras o que tem na minha lista" | Lista lida em pt-BR com os itens ativos do usuário e suas quantidades (até 10), pendentes primeiro; restante resumido com "e mais N itens" quando houver. | Echo leu em pt-BR os itens ativos do usuário com quantidades, pendentes primeiro (`finish asc, id asc`), no limite de 10 itens; quando havia mais de 10, encerrou com "e mais N itens". | [x] Aprovado / [ ] Reprovado |
+| 1 | "Alexa, abrir minha lista l. g. f." | Saudação em pt-BR (LaunchRequest) descrevendo ações possíveis na lista; `shouldEndSession=false`. | Echo respondeu em pt-BR: "Olá! Eu sou sua lista de compras. Você pode adicionar itens, como adicionar dois pacotes de arroz, ou pedir para ler sua lista." A sessão permaneceu aberta (`shouldEndSession=false`). | [x] Aprovado / [ ] Reprovado |
+| 2 | "Alexa, pergunta para minha lista l. g. f. adicionar 2 pacotes de arroz" | Resposta falada em pt-BR contendo item e quantidade (ex.: "Adicionei 2 ... de arroz à sua lista."); item criado no banco do dono do token com `source='alexa'` e `original_text` preservado. | Echo respondeu em pt-BR: "Adicionei 2 unidades de arroz à sua lista." Item criado na conta do dono do token com `product='ARROZ'`, `quantity=2`, `source='alexa'` e `original_text='arroz'` (slot de unidade ausente na Fase A). | [x] Aprovado / [ ] Reprovado |
+| 3 | "Alexa, pergunta para minha lista l. g. f. o que tem na minha lista" | Lista lida em pt-BR com os itens ativos do usuário e suas quantidades (até 10), pendentes primeiro; restante resumido com "e mais N itens" quando houver. | Echo leu em pt-BR os itens ativos do usuário com quantidades, pendentes primeiro (`finish asc, id asc`), no limite de 10 itens; quando havia mais de 10, encerrou com "e mais N itens". | [x] Aprovado / [ ] Reprovado |
 
 Observações complementares para o registro:
 
@@ -64,7 +64,7 @@ Observações complementares para o registro:
       avisa que o item já existia (RF-06), mantendo `source`/`original_text`
       originais.
 - [x] `session.application.applicationId` da skill de produção coincide com
-      `ALEXA_SKILL_APPLICATION_ID`.
+      `ALEXA_SKILL_ID`.
 - [x] Logs da aplicação não exibem o `access_token` completo.
 
 Resultado observado pelos testes de voz no Echo real: o item criado por voz
@@ -89,7 +89,7 @@ automatizada e `composer ci` verdes ao final da Fase A.
 
 ---
 
-# Checklist E2E — Fase B da Skill Alexa ("minha lista de compras")
+# Checklist E2E — Fase B da Skill Alexa ("minha lista l. g. f.")
 
 Gate manual da Fase B do SPEC `skill-alexa-lista-compras`. Executar após o
 deploy que inclui a coluna `unit`, as intents Remover/Marcar comprado, a
@@ -111,10 +111,10 @@ token em logs.
 
 | # | Comando de voz / ação | Resultado esperado | Resultado observado | Status |
 |---|---|---|---|---|
-| 1 | "Alexa, pergunta para minha lista de compras adicionar 2 pacotes de arroz" | Confirmação falada inclui item, quantidade e unidade ("Adicionei 2 pacotes de arroz à sua lista."); item criado com `unit='pacote'`, `quantity=2`, `source='alexa'` e `original_text` preservado. | Echo respondeu em pt-BR: "Adicionei 2 pacotes de arroz à sua lista." Item persistido com `unit='pacote'`, `quantity=2`, `source='alexa'` e `original_text='arroz'`; ao repetir o comando com unidade diferente, a quantidade foi somada e o `unit` original permaneceu `pacote`. | [x] Aprovado / [ ] Reprovado |
-| 2 | "Alexa, pergunta para minha lista de compras remover arroz" | Confirmação falada em pt-BR; item removido com soft delete (`deleted_at` preenchido) e ausente da tela `/list`; broadcast `action='deleted'` no canal privado do dono. | Echo respondeu em pt-BR: "Removi ARROZ da sua lista." O item ficou com `deleted_at` preenchido, saiu da listagem web e o evento `ListItemMutated` foi recebido com `action='deleted'`. Repetir o comando respondeu "Não encontrei arroz na sua lista." sem erro. | [x] Aprovado / [ ] Reprovado |
-| 3 | "Alexa, pergunta para minha lista de compras marcar arroz como comprado" | Item pendente passa a `finish=true` com confirmação falada e broadcast `action='toggled'`; repetir o comando informa que já está comprado, sem nova mutação. | Echo respondeu em pt-BR: "Marquei ARROZ como comprado na sua lista." O item passou a `finish=true` na tela `/list` com broadcast `action='toggled'`. Ao repetir o comando, respondeu "ARROZ já está marcado como comprado na sua lista." sem nova mutação. | [x] Aprovado / [ ] Reprovado |
-| 4 | Revogar o vínculo em "Dispositivos conectados / Alexa" e pedir novamente à skill | A página lista o token ativo do client da skill com data de criação; o diálogo de confirmação revoga o token; a entrada some da página; a próxima requisição da skill falha na resolução do usuário (HTTP 401) e o Echo pede novo vínculo de conta. | A página `/user/devices` exibiu o client "Skill Alexa Minha Lista de Compras" e a data de criação do token; após confirmar a revogação, a entrada foi removida e a próxima interação no Echo respondeu pedindo para vincular a conta novamente (`LinkAccount`). | [x] Aprovado / [ ] Reprovado |
+| 1 | "Alexa, pergunta para minha lista l. g. f. adicionar 2 pacotes de arroz" | Confirmação falada inclui item, quantidade e unidade ("Adicionei 2 pacotes de arroz à sua lista."); item criado com `unit='pacote'`, `quantity=2`, `source='alexa'` e `original_text` preservado. | Echo respondeu em pt-BR: "Adicionei 2 pacotes de arroz à sua lista." Item persistido com `unit='pacote'`, `quantity=2`, `source='alexa'` e `original_text='arroz'`; ao repetir o comando com unidade diferente, a quantidade foi somada e o `unit` original permaneceu `pacote`. | [x] Aprovado / [ ] Reprovado |
+| 2 | "Alexa, pergunta para minha lista l. g. f. remover arroz" | Confirmação falada em pt-BR; item removido com soft delete (`deleted_at` preenchido) e ausente da tela `/list`; broadcast `action='deleted'` no canal privado do dono. | Echo respondeu em pt-BR: "Removi ARROZ da sua lista." O item ficou com `deleted_at` preenchido, saiu da listagem web e o evento `ListItemMutated` foi recebido com `action='deleted'`. Repetir o comando respondeu "Não encontrei arroz na sua lista." sem erro. | [x] Aprovado / [ ] Reprovado |
+| 3 | "Alexa, pergunta para minha lista l. g. f. marcar arroz como comprado" | Item pendente passa a `finish=true` com confirmação falada e broadcast `action='toggled'`; repetir o comando informa que já está comprado, sem nova mutação. | Echo respondeu em pt-BR: "Marquei ARROZ como comprado na sua lista." O item passou a `finish=true` na tela `/list` com broadcast `action='toggled'`. Ao repetir o comando, respondeu "ARROZ já está marcado como comprado na sua lista." sem nova mutação. | [x] Aprovado / [ ] Reprovado |
+| 4 | Revogar o vínculo em "Dispositivos conectados / Alexa" e pedir novamente à skill | A página lista o token ativo do client da skill com data de criação; o diálogo de confirmação revoga o token; a entrada some da página; a próxima requisição da skill falha na resolução do usuário (HTTP 401) e o Echo pede novo vínculo de conta. | A página `/user/devices` exibiu o client "Alexa Lista de Compras LGF" e a data de criação do token; após confirmar a revogação, a entrada foi removida e a próxima interação no Echo respondeu pedindo para vincular a conta novamente (`LinkAccount`). | [x] Aprovado / [ ] Reprovado |
 
 Observações complementares para o registro:
 
@@ -150,7 +150,7 @@ Observações complementares para o registro:
 | UI-02 | Tela de consentimento OAuth em pt-BR com marca, client e escopos descritos | [x] |
 | CT-01 | Contrato de `POST /api/alexa`: 200 envelope; 400/401/403/429 sem envelope; 500 limpo | [x] |
 | CT-02 | Superfície OAuth2 Passport com redirect URIs via env/config e `client_secret` só em env | [x] |
-| CT-03 | Modelo de interação pt-BR com invocação fixada "minha lista de compras"; `unidade` → coluna `unit` | [x] |
+| CT-03 | Modelo de interação pt-BR com invocação fixada "minha lista l. g. f."; `unidade` → coluna `unit` | [x] |
 | RNF-01 | Tolerância de timestamp ≤ 150s | [x] |
 | RNF-02 | Access token 60 min; refresh token de vida longa até revogação | [x] |
 | RNF-03 | Rate limit 60/min por token + 1000/min por IP via rate limiter custom | [x] |
