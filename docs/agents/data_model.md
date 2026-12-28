@@ -13,8 +13,8 @@
 | id | bigint PK | auto |
 | product | string | normalized `mb_strtoupper(trim())` by `UpsertItem` (`app/Services/Items/UpsertItem.php:21`) |
 | quantity | integer | floor 1 on write; merge sums on re-add (`UpsertItem.php:32,40`) |
-| finish | boolean | default false; toggled by web and `MarcarCompradoIntent` |
-| user_id | unsignedBigInteger | FK → users.id |
+| finish | boolean | default false (`create_items_table.php:14`); toggled by web and `MarcarCompradoIntent` |
+| user_id | unsignedBigInteger | FK → users.id (`create_items_table.php:15-16`) |
 | source | string | default 'web'; 'alexa' for voice writes |
 | original_text | string, nullable | raw Alexa slot text (e.g. "dois pacotes de arroz") |
 | unit | string, nullable | canonical unit from `QuantityUnitExtractor` (kg, pacote, caixa, litro, dúzia, garrafa, lata, saco, bandeja, unidade) |
@@ -29,11 +29,11 @@ Invariants (service-enforced, not DB constraints):
 
 **User** (`app/Models/User.php`) — Laravel default + `HasApiTokens` (Passport), Spatie `HasRoles` (roles `user`/`admin` seeded by `database/seeders/RoleSeeder.php`). Migrations `0001_01_01_000000_create_users_table.php`, `2026_02_09_105816_create_permission_tables.php`, `2026_02_09_120512_delete_users_fake.php`.
 
-**OAuth (Passport ^13.15)** — migrations `2026_12_28_135924…135928`: `oauth_auth_codes`, `oauth_access_tokens`, `oauth_refresh_tokens`, `oauth_clients`, `oauth_device_codes`. Confidential skill client 'Alexa Lista de Compras LGF' (`config/alexa.php:55`); access tokens 60min, refresh 10 years (`app/Providers/AppServiceProvider.php:29-30`). Keys live at `storage/oauth-private.key` / `oauth-public.key` — never committed, contents never documented.
+**OAuth (Passport ^13.15)** — migrations `2026_12_28_135924…135928`: `oauth_auth_codes`, `oauth_access_tokens`, `oauth_refresh_tokens`, `oauth_clients`, `oauth_device_codes`. Confidential skill client 'Alexa Lista de Compras LGF' (`config/alexa.php:58`); access tokens 60min, refresh 10 years (`app/Providers/AppServiceProvider.php:29-30`). Keys resolve from env `PASSPORT_PRIVATE_KEY`/`PASSPORT_PUBLIC_KEY` (`config/passport.php:31-33`), falling back to `storage/oauth-private.key` / `oauth-public.key` — never committed, contents never documented; config-only injection proven by `tests/Feature/Oauth/PassportKeyResolutionTest.php`.
 
 ### Cache
 
-- Alexa cert chains: `Cache` store (default `file` via `CACHE_STORE`), key `alexa.certificate_chain.{sha256(url)}`, TTL 24h (`app/Services/Alexa/RequestVerifier.php:99-128`; `config/alexa.php:38-41`).
+- Alexa cert chains: `Cache` store (default `file` via `CACHE_STORE`), key `alexa.certificate_chain.{sha256(url)}`, TTL `alexa.certificate.cache_ttl_hours` = 24h (`app/Services/Alexa/RequestVerifier.php:115-144`; `config/alexa.php:38-44`).
 - Rate limiter counters: cache-backed `RateLimiter` (`app/Providers/AppServiceProvider.php:32-49`).
 
 ### Storage
@@ -44,7 +44,7 @@ Invariants (service-enforced, not DB constraints):
 | Schema location | `database/migrations/` |
 | Migration tool | Laravel migrations (`php artisan migrate`) |
 | Seeders | `RoleSeeder` ('user', 'admin') via `php artisan db:seed` |
-| Passport keys | `php artisan passport:keys` → `storage/oauth-*.key` |
+| Passport keys | env `PASSPORT_*_KEY` (`config/passport.php:31-33`) or `php artisan passport:keys` → `storage/oauth-*.key` |
 
 ## Related documents
 

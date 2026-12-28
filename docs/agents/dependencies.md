@@ -8,16 +8,17 @@
 
 | Service | Purpose |
 |---|---|
-| Alexa (Amazon) | Voice client of the skill "minha lista l. g. f." — signed requests to `POST /api/alexa`; LWA account linking against the Passport client (`routes/api.php:7-10`, `config/alexa.php:54-63`) |
-| Amazon S3 cert chain | `SignatureCertChainUrl` host for Alexa request verification, fetched + cached 24h (`app/Services/Alexa/RequestVerifier.php:99-128`) |
-| Reverb (self-hosted) | WebSocket broadcast of `ListItemMutated` on private `list.{userId}` (`config/reverb.php`, `composer dev`) |
+| Alexa (Amazon) | Voice client of the skill "minha lista l. g. f." — signed requests to `POST /api/alexa`; LWA account linking against the Passport client (`routes/api.php:7-10`, `config/alexa.php:57-66`) |
+| Amazon S3 cert chain | `SignatureCertChainUrl` host for Alexa request verification, fetched + cached 24h (`app/Services/Alexa/RequestVerifier.php:115-144`) |
+| System/PHP CA trust store | Chain anchor for Alexa cert verification — `alexa.certificate.trust_store` → `openssl.cafile` → default cert file/dir (`app/Services/Alexa/RequestVerifier.php:196-245`) |
+| Reverb (self-hosted) | WebSocket broadcast of `ListItemMutated` on private `list.{userId}` (`routes/channels.php:6`, `composer dev`) |
 
 ### Internal libraries (composer require)
 
 | Package | Role |
 |---|---|
 | laravel/framework ^12.0 | Core framework |
-| laravel/passport ^13.15 | OAuth2 server — Alexa account linking, `api` guard, connected-devices screen |
+| laravel/passport ^13.15 | OAuth2 server — Alexa account linking, `api` guard, connected-devices screen, `/oauth/*` endpoints |
 | laravel/reverb ^1.15 | WebSocket server for realtime list sync |
 | laravel/tinker ^2.10.1 | REPL |
 | livewire/livewire ^3.0.0 | Reactive web UI components |
@@ -45,12 +46,12 @@
 | laravel/pint ^1.21 | PSR-12 formatter (`pint.json`) |
 | pestphp/pest ^3.7 + pest-plugin-laravel ^3.1 | Test runner (`./vendor/bin/pest --parallel`) |
 | mockery/mockery ^1.6 | Test mocks |
+| fakerphp/faker ^1.23 | Test/factory data |
+| laravel/breeze ^2.3 | Auth scaffolding (`app/Http/Controllers/Auth`, `routes/auth.php`) |
+| laravel/sail ^1.41 | Docker dev environment (`docker-compose.yml`, `sail-8.3/app`) |
+| laravel/pail ^1.2.2 | Log tail in `composer dev` |
 | barryvdh/laravel-debugbar ^3.15 | Dev debug bar |
 | laradumps/laradumps ^4.0 | Dev dumping |
-| laravel/breeze ^2.3 | Auth scaffolding (`app/Http/Controllers/Auth`, `routes/auth.php`) |
-| laravel/pail ^1.2.2 | Log tail in `composer dev` |
-| laravel/sail ^1.41 | Docker dev environment (`docker-compose.yml`, `sail-8.3/app`) |
-| fakerphp/faker ^1.23 | Test/factory data |
 | nunomaduro/collision ^8.6 | Error reporting |
 
 ### Shared infrastructure

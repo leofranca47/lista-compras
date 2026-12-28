@@ -10,9 +10,10 @@ Manages a per-user pt-BR shopping list through two surfaces: a Livewire 3 web ap
 
 ### Business problem
 
-- Same list edited from web and voice: without the shared `UpsertItem` service, Alexa and web would create duplicate rows for the same product (`app/Services/Items/UpsertItem.php:23-42`).
-- Hands-busy shopping: voice adds items without touching the phone (`app/Services/Alexa/IntentHandlers/AdicionarItem.php:24-72`).
-- Multi-device staleness: `ListItemMutated` broadcast on private channel `list.{userId}` lets an open browser tab `reconcile()` when Alexa mutates the list (`app/Events/ListItemMutated.php:23-26`, `app/Livewire/List/Index.php:36-39`).
+- Same list edited from web and voice: without the shared `UpsertItem` service, Alexa and web would create duplicate rows for the same product (`app/Services/Items/UpsertItem.php:21-42`).
+- Hands-busy shopping: voice adds items without touching the phone (`app/Services/Alexa/IntentHandlers/AdicionarItem.php`, model `resources/skill/interaction-model.json`).
+- Multi-device staleness: `ListItemMutated` broadcast on private channel `list.{userId}` lets an open browser tab `reconcile()` when Alexa mutates the list (`app/Events/ListItemMutated.php:13-26`, `app/Livewire/List/Index.php:36-39`).
+- Forged/spoofed voice requests: `RequestVerifier` rejects any request whose cert chain is not anchored in a system trust store, whose leaf SAN is not `echo-api.amazon.com`, whose signature/timestamp/applicationId fails — each with a typed reason code (`app/Services/Alexa/RequestVerifier.php:15-77`, `app/Services/Alexa/VerificationResult.php:7-25`).
 - Accidental deletions: soft deletes on items with restore in the trash screen (`app/Models/Item.php:11`, `app/Livewire/List/Trash.php`).
 
 ### Consumers and integrations
@@ -21,8 +22,8 @@ Manages a per-user pt-BR shopping list through two surfaces: a Livewire 3 web ap
 |---|---|
 | Browser (session) | Web UI — Livewire components for list CRUD, profile, connected devices, user admin (`routes/web.php:12-22`) |
 | Alexa Echo / Alexa service | Voice client — signed JSON requests to `POST /api/alexa` (`routes/api.php:7-10`) |
-| Amazon Alexa LWA OAuth | Account linking — Passport confidential client 'Alexa Lista de Compras LGF' (`config/alexa.php:54-63`) |
-| Laravel Reverb | WebSocket server for private channel `list.{userId}` (`config/reverb.php`, `routes/channels.php:6`) |
+| Amazon Alexa LWA OAuth | Account linking — Passport confidential client 'Alexa Lista de Compras LGF' (`config/alexa.php:57-66`) |
+| Laravel Reverb | WebSocket server for private channel `list.{userId}` (`routes/channels.php:6`) |
 | Admin user | Role-gated user management at `/users` (`routes/web.php:15`) |
 
 ### Macro flow
@@ -30,20 +31,20 @@ Manages a per-user pt-BR shopping list through two surfaces: a Livewire 3 web ap
 1. Web: user logs in (session guard) → `/dashboard` → Livewire `List\Index` renders items (`routes/web.php:13`).
 2. Web save: `save()` → `UpsertItem::handle()` normalizes product (`mb_strtoupper(trim())`), creates or merges quantity (`app/Livewire/List/Index.php:75-79`, `app/Services/Items/UpsertItem.php:21-42`).
 3. Voice: user says "minha lista l. g. f. … adiciona dois pacotes de arroz" → Alexa POSTs signed envelope to `/api/alexa`.
-4. `VerifyAlexaRequest` + `RequestVerifier` check signature, cert chain (SAN `echo.api.amazon.com`), timestamp ±150s, applicationId (`app/Services/Alexa/RequestVerifier.php:15-61`).
+4. `VerifyAlexaRequest` + `RequestVerifier` run ordered checks — headers, cert URL allowlist, body, chain fetch (cached 24h), leaf SAN `echo-api.amazon.com`, pairwise chain signatures, **trust-store anchor** (not self-signed root), SHA1/SHA256 signature over raw body, timestamp ±150s, applicationId — each failure returning a typed reason from `VerificationResult`, logged by the middleware (`app/Services/Alexa/RequestVerifier.php:15-77`, `app/Http/Middleware/VerifyAlexaRequest.php:20-26`).
 5. `throttle:alexa` dual limiter: 60/min per token + 1000/min per IP (`app/Providers/AppServiceProvider.php:32-49`).
-6. `TokenResolver` resolves Passport token → `User`; scope check (`lista:read` [+ `lista:write` for mutation intents]) (`app/Services/Alexa/TokenResolver.php:91-112`).
-7. `IntentDispatcher` routes intent → handler; `AdicionarItem` reads only the `item` slot (AMAZON.SearchQuery), runs `QuantityUnitExtractor` on the raw text, delegates to `UpsertItem` with `source='alexa'`, `originalText`, `unit` (`app/Services/Alexa/IntentDispatcher.php:29-38`, `app/Services/Alexa/IntentHandlers/AdicionarItem.php:29-53`).
+6. `TokenResolver` resolves Passport token → `User`; scope check (`lista:read` [+ `lista:write` for mutation intents]) (`app/Services/Alexa/TokenResolver.php:41-112`).
+7. `IntentDispatcher` routes intent → handler; `AdicionarItem` reads only the `item` slot (AMAZON.SearchQuery), runs `QuantityUnitExtractor` on the raw text, delegates to `UpsertItem` with `source='alexa'`, `originalText`, `unit` (`app/Services/Alexa/IntentDispatcher.php:29-38`).
 8. Handler fires `ListItemMutated` → broadcast on `list.{userId}` → browser Echo listener calls `reconcile()` (`app/Livewire/List/Index.php:36-39`).
 9. Response: SSML speech envelope, pt-BR (`app/Services/Alexa/AlexaResponse.php:11-36`).
 
 ### Out of scope
 
 - Amazon-side skill hosting/configuration — operations documented in hand-written `docs/skill/alexa-setup.md` and `docs/skill/alexa-e2e-checklist.md`.
-- CI workflow files — no `.github/workflows` exists; the gate is local `composer ci` (`composer.json:81-86`).
+- CI workflow files — no `.github/workflows` exists; the gate is local `composer ci` (`composer.json` scripts.ci).
 
 ## Related documents
 
 - [architecture.md](architecture.md) — directory layout, layer responsibilities, realtime flow
 - [api_contracts.md](api_contracts.md) — routes, wire API, Alexa envelopes, broadcast payload
-- [domain_rules.md](domain_rules.md) — upsert merge, quantity/unit parsing, intent and scope matrices
+- [domain_rules.md](domain_rules.md) — verification reason codes, upsert merge, quantity/unit parsing, intent and scope matrices

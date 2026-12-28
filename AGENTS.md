@@ -33,14 +33,18 @@
 | Static analysis level 5 on `app/` | `phpstan.neon` (Larastan ^3.1) |
 | Editor settings | `.editorconfig` |
 | All web features are Livewire 3 components under `app/Livewire/` | Observed convention |
-| Alexa skill logic lives in service classes: `app/Services/Alexa/` (IntentDispatcher, RequestVerifier, TokenResolver, AlexaResponse, Speech, QuantityUnitExtractor, IntentHandlers/), `app/Services/Oauth/`, `app/Services/Items/UpsertItem` (shared web+alexa upsert/merge) | Observed convention |
-| Alexa HTTP surface: `POST /api/alexa` → `AlexaSkillController`, `VerifyAlexaRequest` middleware, `throttle:alexa` rate limiter (per-token 60/min + per-IP 1000/min, `config/alexa.php`) | `routes/api.php`, `app/Providers/AppServiceProvider.php` |
+| Alexa skill logic lives in service classes: `app/Services/Alexa/` (IntentDispatcher, RequestVerifier, VerificationResult, TokenResolver, AlexaResponse, Speech, QuantityUnitExtractor, IntentHandlers/), `app/Services/Oauth/`, `app/Services/Items/UpsertItem` (shared web+alexa upsert/merge) | Observed convention |
+| Alexa request verification: ordered checks in `RequestVerifier`, each returning a typed reason from `VerificationResult` (9 codes: cert_url_invalid, san_mismatch, chain_invalid, signature_invalid, timestamp_expired, application_id_mismatch, missing_headers, empty_body, invalid_payload, chain_fetch_failed); chain must anchor in a trust store, NOT be self-signed; leaf SAN `echo-api.amazon.com` (with hyphen); SHA1withRSA `Signature` / SHA256withRSA `Signature-256` over raw body; timestamp ±150s; applicationId via hash_equals | `app/Services/Alexa/RequestVerifier.php`, `app/Services/Alexa/VerificationResult.php`, `config/alexa.php`, covered by `tests/Feature/Alexa/RequestVerificationTest.php` |
+| Trust store resolution order: `config alexa.certificate.trust_store` (env `ALEXA_CERT_TRUST_STORE`, not in .env.example) → ini `openssl.cafile` → `openssl_get_cert_locations()` default_cert_file → default_cert_dir | `app/Services/Alexa/RequestVerifier.php` (resolveTrustStorePath), `config/alexa.php` |
+| Alexa HTTP surface: `POST /api/alexa` → `AlexaSkillController`, `VerifyAlexaRequest` middleware (rejects with HTTP 400 + `Log::warning('Alexa request rejected', ['reason' => ...])`), `throttle:alexa` rate limiter (per-token 60/min + per-IP 1000/min, `config/alexa.php`) | `routes/api.php`, `app/Providers/AppServiceProvider.php` |
 | Alexa interaction model: invocationName `minha lista l. g. f.`, 8 intents; `AdicionarItemIntent` has ONE slot `item` (AMAZON.SearchQuery) — no quantidade/unidade slots; quantity/unit parsed from free text by `QuantityUnitExtractor` | `resources/skill/interaction-model.json`, guarded by `tests/Feature/Alexa/InteractionModelTest.php` |
-| Web auth via session guard; Alexa/API auth via Passport (`config/auth.php` guard `api` driver `passport`, `HasApiTokens` on `User`) | `config/auth.php`, `app/Models/User.php` |
+| Web auth via session guard; Alexa/API auth via Passport (`config/auth.php` guard `api` driver `passport`, `HasApiTokens` on `User`); Passport keys via `env('PASSPORT_PRIVATE_KEY')`/`env('PASSPORT_PUBLIC_KEY')` with `storage/oauth-*.key` fallback (`config/passport.php`) | `config/auth.php`, `config/passport.php`, `app/Models/User.php` |
+| Alexa token scopes: mutation intents require `lista:read`+`lista:write`, read-only intents require `lista:read`; access tokens 60 min / refresh 10 years; token masking first 4 chars + length | `app/Services/Alexa/TokenResolver.php`, `app/Providers/AppServiceProvider.php`, `config/alexa.php` |
 | Realtime: `ListItemMutated` event broadcasts on private channel `list.{userId}`; frontend Laravel Echo + Reverb, `reconcile()` on receive | `app/Events/ListItemMutated.php`, `routes/channels.php`, `resources/js/bootstrap.js` |
 | Spatie roles (`user`, `admin`) seeded by `RoleSeeder`; `role:admin` on `/users` | `routes/web.php`, `database/seeders/RoleSeeder.php` |
 | All user-facing strings (validation, dialogs, Alexa speech) in pt-BR | Observed convention |
 | Soft deletes on items, restore via `app/Livewire/List/Trash.php` | `app/Models/Item.php` |
+| Blade layouts are null-safe for guests: `auth()->user()?->name`, `{{ $slot ?? '' }}` | `resources/views/layouts/app.blade.php`, covered by `tests/Feature/Auth/OfflineLayoutTest.php` |
 | TallStackUI dialogs via `Interactions` trait / `app/Livewire/Traits/Alert.php` | Observed convention |
 
 See [docs/agents/coding_guidelines.md](docs/agents/coding_guidelines.md).
@@ -48,7 +52,7 @@ See [docs/agents/coding_guidelines.md](docs/agents/coding_guidelines.md).
 ## 3. Agent Communication & Behavioral Guidelines
 
 - State decisions and evidence; mark unknowns as `UNKNOWN`.
-- All behavior changes come with a Pest test under `tests/Feature/` mirroring existing structure (Alexa tests in `tests/Feature/Alexa/`, fixtures in `tests/Fixtures/Alexa/`, request factory `tests/Support/AlexaRequestFactory.php`).
+- All behavior changes come with a Pest test under `tests/Feature/` mirroring existing structure (Alexa tests in `tests/Feature/Alexa/`, OAuth in `tests/Feature/Oauth/`, fixtures in `tests/Fixtures/Alexa/`, request factory `tests/Support/AlexaRequestFactory.php`).
 - Prefer minimal, surgical edits over refactors.
 
 ### Never in this repository
@@ -68,19 +72,22 @@ cp .env.example .env
 php artisan key:generate
 php artisan migrate
 php artisan db:seed   # RoleSeeder creates 'user' and 'admin'
-php artisan passport:keys   # if storage/oauth-*.key absent
+php artisan passport:keys   # if storage/oauth-*.key absent and PASSPORT_*_KEY env unset
 npm run build
 ```
 
-Alexa skill env: `ALEXA_SKILL_ID` (read by `config/alexa.php` `application_id`; renamed from `ALEXA_SKILL_APPLICATION_ID`), `ALEXA_SKILL_CLIENT_NAME` ('Alexa Lista de Compras LGF'), `ALEXA_SKILL_CLIENT_ID`, `ALEXA_SKILL_CLIENT_SECRET`, `ALEXA_SKILL_REDIRECT_URI_*` (.env.example); `ALEXA_RATE_LIMIT_PER_TOKEN` / `ALEXA_RATE_LIMIT_PER_IP` read by `config/alexa.php` via env() defaults 60/1000 but not in .env.example.
+Alexa skill env: `ALEXA_SKILL_ID` (read by `config/alexa.php` `application_id`), `ALEXA_SKILL_CLIENT_NAME` ('Alexa Lista de Compras LGF'), `ALEXA_SKILL_CLIENT_ID`, `ALEXA_SKILL_CLIENT_SECRET`, `ALEXA_SKILL_REDIRECT_URI_*`, `PASSPORT_PRIVATE_KEY`/`PASSPORT_PUBLIC_KEY` (.env.example); `ALEXA_CERT_TRUST_STORE` / `ALEXA_RATE_LIMIT_PER_TOKEN` / `ALEXA_RATE_LIMIT_PER_IP` read by `config/alexa.php` via env() but not in .env.example.
 
 | Symptom | Check |
 |---|---|
 | Login page shows stale cached data | `NoCacheMiddleware` (alias `nocache`) must stay registered in `bootstrap/app.php` and applied to guest auth routes; covered by `tests/Feature/Auth/LoginNoCacheTest.php` |
+| Layout crashes for logged-out users | Null-safe fixes in `resources/views/layouts/app.blade.php` (`auth()->user()?->name`, `$slot ?? ''`); covered by `tests/Feature/Auth/OfflineLayoutTest.php` |
 | Realtime list updates not reaching browser | `BROADCAST_CONNECTION`, `REVERB_*` env vars set; `composer dev` runs `reverb:start`; Echo listens on private `list.{userId}` (`livewire/list/index.blade.php`) |
-| Alexa requests rejected | `VerifyAlexaRequest` validates signature/cert chain (certs cached `alexa.certificate.cache_ttl_hours`); `tests/Fixtures/Alexa/` holds test certs; `tests/Feature/Alexa/RequestVerificationTest.php` |
+| Alexa requests rejected | `VerifyAlexaRequest` logs `Log::warning('Alexa request rejected', ['reason' => <code>])` — match the code against `VerificationResult`'s 9 reason codes; signature/cert chain verified by `RequestVerifier` (certs cached `alexa.certificate.cache_ttl_hours` 24h); `tests/Fixtures/Alexa/` holds the mini-PKI; `tests/Feature/Alexa/RequestVerificationTest.php` |
+| Alexa verification fails in tests | Use `AlexaRequestFactory::useTestTrustStore()` + `fakeCertificateChain()`; fixture `test-trust-store.pem` is the root CA, `cert_chain.pem` is leaf+intermediate WITHOUT root (mirrors real Amazon chain anchored at Amazon Root CA 1, not self-signed); regeneration commands in `tests/Fixtures/Alexa/README.md` |
 | Alexa requests rate-limited | `throttle:alexa` limiter: 60/min per sha256 token + 1000/min per IP (`app/Providers/AppServiceProvider.php`) |
 | Alexa auth fails | Passport guard `api` (`config/auth.php`); token resolution via `app/Services/Alexa/TokenResolver.php`; see `docs/skill/alexa-setup.md` |
+| `/oauth/authorize` errors on missing keys | Passport keys resolve via `config/passport.php` env first, then `storage/oauth-*.key`; proven by `tests/Feature/Oauth/PassportKeyResolutionTest.php` |
 | Alexa quantity/unit misparsed | `QuantityUnitExtractor` rules: written-out numbers 1–100 (feminine forms, compounds), digits with decimal comma, 'meio/meia'→1, <1 clamped to 1; 10 canonical units sing/plural (kg/kgs abbreviations); covered by `tests/Feature/Alexa/QuantityUnitExtractorTest.php` |
 | Jobs not processing | `QUEUE_CONNECTION=database`; `composer dev` runs `queue:listen --tries=1` |
 | Frontend changes missing | Run `npm run build` (Vite) or `composer dev` |

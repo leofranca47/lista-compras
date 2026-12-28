@@ -19,7 +19,7 @@ app/
       Auth/                           # Breeze session auth controllers
     Middleware/
       NoCacheMiddleware.php          # alias 'nocache' on guest auth routes
-      VerifyAlexaRequest.php         # Alexa signature/cert gate
+      VerifyAlexaRequest.php         # rejects 400 + Log::warning with reason code
     Requests/Auth/LoginRequest.php
   Livewire/
     List/{Index,Trash}.php           # shopping list UI + soft-delete trash
@@ -33,14 +33,15 @@ app/
       AlexaResponse.php              # SSML response envelope builder
       IntentDispatcher.php           # intent name → handler match
       QuantityUnitExtractor.php      # free-text → quantity/unit/product
-      RequestVerifier.php            # signature + cert chain + timestamp + appId
+      RequestVerifier.php            # ordered checks, trust-store-anchored chain
       Speech.php                     # pt-BR strings, invocation 'minha lista l. g. f.'
       TokenResolver.php              # Passport token → User, scope checks, masking
+      VerificationResult.php         # readonly result, 9 typed reason codes
       IntentHandlers/{AdicionarItem,ListarItens,MarcarComprado,RemoverItem}.php
     Items/UpsertItem.php             # shared web+alexa upsert/merge
     Oauth/AccessTokenResponse.php    # Passport token JSON shape
   View/Components/{AppLayout,GuestLayout}
-config/                              # alexa, auth, passport, reverb, permission, livewire, laravelpwa
+config/                              # alexa, auth, passport (keys via env), reverb, permission, livewire, laravelpwa
 database/
   migrations/                        # users/cache/jobs, items (+source/original_text/unit), permission, oauth_* Passport
   seeders/RoleSeeder.php             # 'user','admin'
@@ -50,21 +51,23 @@ docs/
 resources/
   js/                                # Echo bootstrap, list reconcile listener
   skill/interaction-model.json        # Alexa pt-BR model, single slot 'item'
-  views/                             # Blade + Livewire views
+  views/                             # Blade + Livewire views (layouts null-safe for guests)
 routes/{api,web,auth,channels,console}.php
 tests/
   Feature/{Alexa,Auth,Broadcast,Events,Livewire,Oauth}
-  Fixtures/Alexa/                    # cert chain + private key for signature tests
-  Support/AlexaRequestFactory.php
+  Fixtures/Alexa/                    # mini-PKI: test-trust-store.pem (root CA),
+                                      # cert_chain.pem (leaf+intermediate, no root),
+                                      # cert_chain_wrong_san.pem, private.pem, README
+  Support/AlexaRequestFactory.php    # payload builders + signing + trust-store helpers
 ```
 
 ### Layer responsibilities
 
 | Layer | Owns | Does NOT own |
 |---|---|---|
-| HTTP (`app/Http`) | Request parsing, middleware gating, JSON responses | Business rules, persistence logic |
+| HTTP (`app/Http`) | Request parsing, middleware gating, JSON responses, rejection logging | Business rules, persistence logic |
 | Livewire (`app/Livewire`) | Web UI state, validation, user dialogs | Direct item-merge arithmetic (delegates to `UpsertItem`) |
-| Alexa services (`app/Services/Alexa`) | Request verification, token/scope resolution, intent dispatch, free-text quantity/unit extraction, speech/response building | Web UI, item persistence (delegates to `UpsertItem`) |
+| Alexa services (`app/Services/Alexa`) | Request verification + typed reason codes, token/scope resolution, intent dispatch, free-text quantity/unit extraction, speech/response building | Web UI, item persistence (delegates to `UpsertItem`) |
 | Shared domain (`app/Services/Items`) | Product normalization, create-vs-merge decision, quantity floor | HTTP/Livewire/Alexa concerns |
 | Models (`app/Models`) | Fillable, soft deletes, `HasApiTokens` | Query orchestration |
 | Broadcast (`app/Events`, `routes/channels.php`) | Channel naming, payload shape | Persistence |
@@ -74,8 +77,9 @@ tests/
 | System | Client/config | Notes |
 |---|---|---|
 | Alexa service | `routes/api.php:7-10`, `config/alexa.php` | Signed JSON; `application_id` from `env('ALEXA_SKILL_ID')` (`config/alexa.php:15`) |
-| Amazon S3 cert chain | `RequestVerifier::fetchCertificateChain` HTTP GET, 5s timeout, cached 24h (`app/Services/Alexa/RequestVerifier.php:99-128`) | Host restricted to `s3.amazonaws.com`, path `/echo.api/` (`:63-97`) |
-| Passport OAuth2 | `app/Providers/AppServiceProvider.php:21-30` | Access token 60min, refresh 10 years, scopes `lista:read`/`lista:write` |
+| Amazon S3 cert chain | `RequestVerifier::fetchCertificateChain` HTTP GET, 5s timeout, cached 24h (`app/Services/Alexa/RequestVerifier.php:115-144`) | Host restricted to `s3.amazonaws.com`, path `/echo.api/` (`:79-113`) |
+| System/PHP trust store | `RequestVerifier::resolveTrustStorePath` (`app/Services/Alexa/RequestVerifier.php:196-245`) | Chain anchor: `alexa.certificate.trust_store` → ini `openssl.cafile` → `openssl_get_cert_locations()` default cert file/dir; NOT last-cert self-signature |
+| Passport OAuth2 | `app/Providers/AppServiceProvider.php:21-30`, `config/passport.php:31-33` | Access token 60min, refresh 10 years, scopes `lista:read`/`lista:write`; keys via env `PASSPORT_PRIVATE_KEY`/`PASSPORT_PUBLIC_KEY` with `storage/oauth-*.key` fallback |
 | Reverb WebSocket | `config/reverb.php`, `resources/js/bootstrap.js` | Private channel `list.{userId}`, auth in `routes/channels.php:6` |
 
 ### Macro flow: Alexa voice mutation → web realtime reconcile
@@ -84,12 +88,15 @@ tests/
 Echo device
    |  "adiciona dois pacotes de arroz"
    v
-POST /api/alexa  (Signature + SignatureCertChainUrl headers)
+POST /api/alexa  (Signature | Signature-256 + SignatureCertChainUrl headers)
    |
    v
 VerifyAlexaRequest -> RequestVerifier.verify()
-   signature ok? cert chain (SAN echo.api.amazon.com, 24h cache) ok?
-   timestamp +/-150s? applicationId == env ALEXA_SKILL_ID?
+   ordered checks -> VerificationResult (ok | typed reason code)
+   cert URL allowlist -> chain fetch (24h cache) -> leaf SAN echo-api.amazon.com
+   -> pairwise signatures -> anchor in trust store (not self-signed)
+   -> SHA1/SHA256 signature over raw body -> timestamp +/-150s -> applicationId
+   fail: 400 + Log::warning('Alexa request rejected', ['reason' => code])
    |
    v
 throttle:alexa  (60/min per sha256 token, 1000/min per IP)
@@ -114,5 +121,5 @@ Browser: Laravel Echo on 'list.{userId}' -> List\Index::reconcile() reloads item
 ## Related documents
 
 - [project_overview.md](project_overview.md) — purpose, consumers, end-to-end flow
-- [domain_rules.md](domain_rules.md) — parsing rules, intent/scope matrices, rate limits
+- [domain_rules.md](domain_rules.md) — verification reason codes, parsing rules, intent/scope matrices, rate limits
 - [tech_stack.md](tech_stack.md) — runtime, frameworks, command stack

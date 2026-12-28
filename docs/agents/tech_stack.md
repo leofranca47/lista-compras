@@ -6,7 +6,7 @@
 
 ### Runtime and language
 
-- **Language**: PHP ^8.2 (`composer.json:19`; Sail image `sail-8.3/app` per `docker-compose.yml`)
+- **Language**: PHP ^8.2 (`composer.json:19`; Sail image `sail-8.3/app` per `docker-compose.yml`); JS/ESM frontend via npm (`package.json:3`)
 - **Framework**: Laravel 12 (`laravel/framework` ^12.0) + Livewire 3 (^3.0.0) + TallStackUI 2 (^2.9.0) — README badges still say Laravel ^10/PHP ^8.1 (stale)
 
 | Component | Version | Evidence |
@@ -15,6 +15,7 @@
 | Laravel | ^12.0 | `composer.json` require |
 | Livewire | ^3.0.0 | `composer.json` require |
 | TallStackUI | ^2.9.0 | `composer.json` require |
+| Passport | ^13.15 | `composer.json` require |
 | Asset build | Vite 6 (^6.2), Node via npm | `package.json`, `vite.config.js` |
 | Package managers | Composer (PHP) + npm (JS) | `composer.json`, `package.json` |
 | Dev DB | SQLite default (`database/database.sqlite`) | `docker-compose.yml`, `.env.example` DB_CONNECTION |
@@ -30,13 +31,13 @@
 | expect() | Assertions | `tests/Pest.php` (extends `Tests\TestCase`, RefreshDatabase for Feature/) |
 | Coverage | None found | no coverage tool configured |
 
-Test layout: `tests/Feature/{Alexa,Auth,Broadcast,Events,Livewire,Oauth}`, `tests/Unit`, `tests/Fixtures/Alexa` (cert chain + private key), `tests/Support/AlexaRequestFactory.php`.
+Test layout: `tests/Feature/{Alexa,Auth,Broadcast,Events,Livewire,Oauth}`, `tests/Unit`. Alexa suite (10 files) includes rewritten `RequestVerificationTest.php` (trust-store-anchored chain), `RateLimitTest.php`, `TokenMaskingTest.php`, `InteractionModelTest.php`; Auth includes `OfflineLayoutTest.php`; Oauth includes `PassportKeyResolutionTest.php` (keys via config only). Fixtures: `tests/Fixtures/Alexa/` mini-PKI (root CA `test-trust-store.pem`, `cert_chain.pem`, `cert_chain_wrong_san.pem`, `private.pem`, regeneration commands in `README.md`); request factory `tests/Support/AlexaRequestFactory.php` (SHA1/SHA256 signing, `useTestTrustStore()`, `fakeCertificateChain()`).
 
 ### Commands
 
 | Command | Purpose |
 |---|---|
-| `npm run build` | Build frontend assets (`vite build`) |
+| `npm run build` | Build frontend assets (`vite build`, `package.json:5`) |
 | `./vendor/bin/pest --parallel` | Run test suite (`composer.json:80` scripts.test) |
 | `./vendor/bin/pint` | Format code (`composer.json:78` scripts.format) |
 | `./vendor/bin/phpstan analyse` | Static analysis, Larastan level 5 on `app/` (`composer.json:79`, `phpstan.neon`) |
@@ -58,7 +59,7 @@ Test layout: `tests/Feature/{Alexa,Auth,Broadcast,Events,Livewire,Oauth}`, `test
 |---|---|
 | Reverb WebSocket | `laravel/reverb` ^1.15 server; client `laravel-echo` ^2.6.3 + `pusher-js` ^8.6.0 (`resources/js/bootstrap.js`) |
 | Alexa skill | `POST /api/alexa` (`routes/api.php:7`); interaction model `resources/skill/interaction-model.json` |
-| Passport OAuth2 | `laravel/passport` ^13.15, guard `api` (`config/auth.php`) |
+| Passport OAuth2 | `laravel/passport` ^13.15, guard `api` (`config/auth.php`); keys via env `PASSPORT_PRIVATE_KEY`/`PASSPORT_PUBLIC_KEY` (`config/passport.php:31-33`) |
 | Spatie roles | `spatie/laravel-permission` ^6.24, `user`/`admin` (`database/seeders/RoleSeeder.php`) |
 | PWA | `silviolleite/laravelpwa` ^2.0 (`config/laravelpwa.php`) |
 | Frontend styling | Tailwind CSS 4 (`tailwindcss`/`@tailwindcss/vite`/`@tailwindcss/forms` ^4.x, `package.json`) |

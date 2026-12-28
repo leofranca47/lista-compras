@@ -16,13 +16,13 @@
 | GET | `/user/devices` | session `auth` | — | Livewire `User\ConnectedDevices` (`routes/web.php:19`) |
 | GET | `/list` | session `auth` | — | Livewire `List\Index` (`routes/web.php:21`) |
 
-Session auth routes (login/logout/register/password reset) come from `routes/auth.php` (Breeze). Passport authorization server renders pt-BR view `vendor.passport.authorize` (`app/Providers/AppServiceProvider.php:21`).
+Session auth routes (login/logout/register/password reset) come from `routes/auth.php` (Breeze). Passport `/oauth/*` endpoints are auto-registered by Passport 13; the authorization screen renders pt-BR view `vendor.passport.authorize` (`app/Providers/AppServiceProvider.php:21`) and resolves keys from env `PASSPORT_PRIVATE_KEY`/`PASSPORT_PUBLIC_KEY` with `storage/oauth-*.key` fallback (`config/passport.php:31-33`).
 
 ### Alexa endpoint — request envelope
 
-Standard Alexa Skills Kit JSON, `version` + `session` + `context` + `request`. Shape and values below from `tests/Support/AlexaRequestFactory.php:17-70` (fixture constants `APPLICATION_ID = 'amzn1.ask.skill.test'`, cert chain `https://s3.amazonaws.com/echo.api/echo-api-cert.pem`).
+Standard Alexa Skills Kit JSON, `version` + `session` + `context` + `request`. Shape and values below from `tests/Support/AlexaRequestFactory.php:17-70` (fixture constants `APPLICATION_ID = 'amzn1.ask.skill.test'` at `:11`, cert chain `https://s3.amazonaws.com/echo.api/echo-api-cert.pem` at `:9`).
 
-Headers: `Signature` (base64 RSA), `SignatureCertChainUrl`, `Content-Type: application/json` (`AlexaRequestFactory.php:114-123`).
+Headers: `Signature` (base64 RSA SHA1) and/or `Signature-256` (base64 RSA SHA256) over the raw body, `SignatureCertChainUrl`, `Content-Type: application/json` (`AlexaRequestFactory.php:137-164`; either signature header alone satisfies `RequestVerifier`, `app/Services/Alexa/RequestVerifier.php:285-319`).
 
 ```json
 {
@@ -62,7 +62,7 @@ Headers: `Signature` (base64 RSA), `SignatureCertChainUrl`, `Content-Type: appli
 }
 ```
 
-`AdicionarItemIntent` carries exactly one slot `item` (AMAZON.SearchQuery) — the model has no `quantidade`/`unidade` slots (`resources/skill/interaction-model.json:7-15`, guarded by `tests/Feature/Alexa/InteractionModelTest.php:52-63`).
+`AdicionarItemIntent` carries exactly one slot `item` (AMAZON.SearchQuery) — the model has no `quantidade`/`unidade` slots (`resources/skill/interaction-model.json:7-15`, guarded by `tests/Feature/Alexa/InteractionModelTest.php`).
 
 ### Alexa endpoint — response envelope
 
@@ -81,17 +81,17 @@ SSML wrapper built by `AlexaResponse::make` (`app/Services/Alexa/AlexaResponse.p
 }
 ```
 
-Error cases (`app/Http/Controllers/AlexaSkillController.php`):
+Error cases (`app/Http/Controllers/AlexaSkillController.php`, `app/Http/Middleware/VerifyAlexaRequest.php`):
 
 | Case | Response |
 |---|---|
-| Non-JSON body | 400 `{"message": "Requisição inválida."}` (`:25-27`) |
-| Missing access token | `LinkAccount` card, `shouldEndSession: true` (`:48-50`) |
+| Verification failure (any of the 11 ordered checks in `RequestVerifier`) | 400 `{"message": "Requisição inválida."}` + `Log::warning('Alexa request rejected', ['reason' => <code>])`; reason codes: `cert_url_invalid`, `san_mismatch`, `chain_invalid`, `signature_invalid`, `timestamp_expired`, `application_id_mismatch`, `missing_headers`, `empty_body`, `invalid_payload`, `chain_fetch_failed` (`VerificationResult.php:7-25`) |
+| Non-JSON body past verification | 400 `{"message": "Requisição inválida."}` (`AlexaSkillController.php:25-27`) |
+| Missing access token | `LinkAccount` card, `shouldEndSession: true` (`:48-50`, `AlexaResponse.php:61-68`) |
 | Invalid/expired token | 401 `{"message": "Token inválido ou expirado."}` (`:54-56`) |
 | Insufficient scope (mutation intent without `lista:write`) | 403 `{"message": "Escopo insuficiente."}` (`:62-64`) |
-| Unhandled exception | 500 `{"message": "Não foi possível processar a requisição."}` (`:75-85`) |
-| Verification failure (signature/cert/timestamp/appId) | rejected by `VerifyAlexaRequest` before controller (`app/Services/Alexa/RequestVerifier.php:15-61`) |
 | Rate limit exceeded | 429 by `throttle:alexa` |
+| Unhandled exception | 500 `{"message": "Não foi possível processar a requisição."}` (`:75-85`) |
 
 ### Livewire wire API
 
@@ -99,12 +99,12 @@ Error cases (`app/Http/Controllers/AlexaSkillController.php`):
 
 | Method | Effect |
 |---|---|
-| `save()` | Upsert via `UpsertItem` (edit path replaces quantity, resets finish) |
-| `toggle(Item)` | Flip `finish`, broadcast `toggled` |
-| `edit(Item)` | Load item into form state |
-| `confirmDelete(Item)` / `delete(Item)` | Dialog then soft-delete, broadcast `deleted` |
-| `clearAll()` (`#[On('CLEAR::ALL')]`), `clearSelected()` (`#[On('CLEAR::SELECTED')]`) | Reset component state |
-| `reconcile()` | Reload items (called by Echo listener on broadcast receive) |
+| `save()` | Upsert via `UpsertItem` (edit path replaces quantity, resets finish) (`:41-118`) |
+| `toggle(Item)` | Flip `finish`, broadcast `toggled` (`:120-141`) |
+| `edit(Item)` | Load item into form state (`:166-171`) |
+| `confirmDelete(Item)` / `delete(Item)` | Dialog then soft-delete, broadcast `deleted` (`:143-164`) |
+| `clearAll()` (`#[On('CLEAR::ALL')]`), `clearSelected()` (`#[On('CLEAR::SELECTED')]`) | Reset component state (`:173-184`) |
+| `reconcile()` | Reload items (called by Echo listener on broadcast receive) (`:36-39`) |
 
 Other components: `User\ConnectedDevices::revoke` (Passport token revocation), `Users\{Create,Delete,Index,Update}` (admin CRUD), `List\Trash` (restore).
 
@@ -131,6 +131,6 @@ Other components: `User\ConnectedDevices::revoke` (Passport token revocation), `
 
 ## Related documents
 
-- [domain_rules.md](domain_rules.md) — rules behind each intent and the verification chain
+- [domain_rules.md](domain_rules.md) — verification reason codes, rules behind each intent
 - [data_model.md](data_model.md) — items/oauth tables backing these payloads
 - [architecture.md](architecture.md) — endpoint-to-broadcast flow diagram

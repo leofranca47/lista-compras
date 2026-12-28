@@ -6,8 +6,31 @@
 
 ### Overview
 
-- Concepts: per-user shopping list (`items`), voice-originated free text, product normalization, quantity merge, canonical units, soft-delete trash, Passport scopes, dual rate limiting, roles.
+- Concepts: per-user shopping list (`items`), voice-originated free text, product normalization, quantity merge, canonical units, soft-delete trash, Alexa request verification with typed reason codes, trust-store chain anchoring, Passport scopes, dual rate limiting, roles.
 - All rules below are implemented behavior, with the implementing file cited.
+
+### Alexa request verification — ordered checks, 9 typed reasons
+
+`app/Services/Alexa/RequestVerifier.php:15-77`, result object `app/Services/Alexa/VerificationResult.php:7-25`, middleware `app/Http/Middleware/VerifyAlexaRequest.php:18-29`
+
+| # | Check | On failure (reason code) |
+|---|---|---|
+| 1 | `SignatureCertChainUrl` + at least one of `Signature`/`Signature-256` present | `missing_headers` (`RequestVerifier.php:24-26`) |
+| 2 | Cert URL allowlist: https, port 443 (or none), host `s3.amazonaws.com`/`*.s3.amazonaws.com`, path prefix `/echo.api/`, no `..`, no userinfo | `cert_url_invalid` (`:28-30,79-113`) |
+| 3 | Raw body non-empty | `empty_body` (`:34-36`) |
+| 4 | Chain fetch (5s timeout), cached by `sha256(url)` key for `alexa.certificate.cache_ttl_hours` = 24h | `chain_fetch_failed` (`:38-42,115-144`) |
+| 5 | All PEMs parse | `chain_invalid` (`:44-48,149-166`) |
+| 6 | Leaf carries SAN `DNS:echo-api.amazon.com` — **with hyphen**, regex from `alexa.certificate.required_san` | `san_mismatch` (`:50-52,267-283`) |
+| 7 | Every cert time-current + each cert signed by the next (`openssl_x509_verify`) + last cert anchored in a trust store | `chain_invalid` (`:54-56,171-194`) |
+| 8 | `Signature` (SHA1withRSA) or `Signature-256` (SHA256withRSA) verifies over the raw body against the leaf public key — either header alone suffices | `signature_invalid` (`:58-60,285-319`) |
+| 9 | Body is valid JSON | `invalid_payload` (`:62-66`) |
+| 10 | `request.timestamp` within ±150s (`alexa.timestamp_tolerance`) | `timestamp_expired` (`:68-70,321-336`) |
+| 11 | `session.application.applicationId` equals `env('ALEXA_SKILL_ID')` via `hash_equals` | `application_id_mismatch` (`:72-74,338-347`) |
+
+- Trust-store anchoring (NOT last-cert self-signature): the real Amazon chain ends at Amazon Root CA 1, signed by Starfield — the last cert in the downloaded file is never self-signed, so requiring self-signature would reject legitimate requests (`RequestVerifier.php:196-214` rationale block). Anchor check via `openssl_x509_checkpurpose` (`:213`).
+- Trust store resolution order (`resolveTrustStorePath`, `:216-245`): config `alexa.certificate.trust_store` (env `ALEXA_CERT_TRUST_STORE`, not in `.env.example`) → ini `openssl.cafile` → `openssl_get_cert_locations()` `default_cert_file` → `default_cert_dir`. Unreadable/missing → anchor fails.
+- Rejection path: `VerifyAlexaRequest` returns 400 `{"message": "Requisição inválida."}` and logs `Log::warning('Alexa request rejected', ['reason' => <code>])` (`app/Http/Middleware/VerifyAlexaRequest.php:22-26`).
+- Test mini-PKI: `test-trust-store.pem` root CA, `cert_chain.pem` = leaf+intermediate WITHOUT root (mirrors the real chain), `cert_chain_wrong_san.pem` divergent SAN (`echo.api.amazon.com`, with dots); covered by `tests/Feature/Alexa/RequestVerificationTest.php`, helpers `AlexaRequestFactory::useTestTrustStore()`/`fakeCertificateChain()` (`tests/Support/AlexaRequestFactory.php:99-112,168-180`), regeneration commands in `tests/Fixtures/Alexa/README.md`.
 
 ### Upsert/merge — same product never duplicates
 
@@ -17,8 +40,8 @@
 - Lookup: `Item::whereProduct()->whereUserId()` — exact normalized match.
 - New item: created with `quantity = max(1, $quantity)`, plus `source`, `original_text`, `unit`.
 - Existing item: quantity **summed** (`$item->quantity + max(1, $quantity)`), never replaced; `source`/`original_text`/`unit` of the first write are kept.
-- Quantity floor: any quantity < 1 becomes 1 (also enforced in `QuantityUnitExtractor::normalizeQuantityValue`, `app/Services/Alexa/QuantityUnitExtractor.php:172-179`, and `AdicionarItem::parseQuantity`, `app/Services/Alexa/IntentHandlers/AdicionarItem.php:88-107`).
-- Web edit path (`itemId !== null` in `List\Index::save()`) is the one exception: it replaces quantity and resets `finish=false` (`app/Livewire/List/Index.php:45-59`).
+- Quantity floor: any quantity < 1 becomes 1 (also enforced in `QuantityUnitExtractor::normalizeQuantityValue`, `app/Services/Alexa/QuantityUnitExtractor.php:172-179`).
+- Web edit path (`itemId !== null` in `List\Index::save()`) is the one exception: it replaces quantity and resets `finish=false` (`app/Livewire/List/Index.php:45-73`).
 
 ### Quantity/unit extraction from free text — `QuantityUnitExtractor`
 
@@ -54,30 +77,25 @@ Rules, in order:
 | `AMAZON.StopIntent` / `AMAZON.CancelIntent` | — | read | Farewell, `shouldEndSession=true` |
 | `AMAZON.FallbackIntent` / unknown | — | read | Fallback speech + help reprompt |
 
-- Missing/empty `item` slot on any slotted intent → reprompt speech, no mutation (`AdicionarItem.php:31-37`, `RemoverItem.php:24-30`, `MarcarComprado.php:24-30`).
+- Missing/empty `item` slot on any slotted intent → reprompt speech, no mutation.
 - Mutation-intent scope list: `TokenResolver::MUTATION_INTENTS` (`app/Services/Alexa/TokenResolver.php:20-24,91-98`).
-- Model constraint: exactly 8 intents, `AdicionarItemIntent` with exactly 1 slot — no `quantidade`/`unidade` slots, no custom slot types; guarded by `tests/Feature/Alexa/InteractionModelTest.php:52-63`. Invocation name: `minha lista l. g. f.` (`interaction-model.json:4`, referenced in `Speech.php:9,14,24,29`).
-
-### Request verification chain — `VerifyAlexaRequest`/`RequestVerifier`
-
-`app/Services/Alexa/RequestVerifier.php:15-61`, config `config/alexa.php`
-
-1. `Signature` + `SignatureCertChainUrl` headers present; cert URL must be https, port 443, host `s3.amazonaws.com`/`*.s3.amazonaws.com`, path prefix `/echo.api/`, no `..`/userinfo (`:63-97`).
-2. Cert chain fetched (5s timeout), cached 24h by URL hash (`:99-128`; `config/alexa.php:38-41`).
-3. Every cert in chain currently valid; leaf must carry SAN `echo.api.amazon.com`; chain verifies pairwise + self-signed root (`:155-188,210-226`).
-4. Body signature verifies against leaf public key, SHA256 then SHA1 fallback (`:228-249`).
-5. `request.timestamp` within ±150s (`:251-266`; `config/alexa.php:27`).
-6. `session.application.applicationId` matches `env('ALEXA_SKILL_ID')` via `hash_equals` (`:268-277`; `config/alexa.php:15`).
-
-Failure at any step → request rejected before controller logic.
+- Model constraint: exactly 8 intents, `AdicionarItemIntent` with exactly 1 slot — no `quantidade`/`unidade` slots, no custom slot types; guarded by `tests/Feature/Alexa/InteractionModelTest.php`. Invocation name: `minha lista l. g. f.` (`interaction-model.json:4`, used throughout `Speech.php`).
 
 ### Dual rate limiting
 
-`app/Providers/AppServiceProvider.php:32-49`, `config/alexa.php:80-83`
+`app/Providers/AppServiceProvider.php:32-49`, `config/alexa.php:83-86`
 
 - Per token: 60/min keyed `token:sha256(accessToken)` (or `anonymous:ip` when token absent).
 - Per IP: 1000/min keyed `ip:{ip}` (Amazon egress IPs are shared).
 - Overrides via env `ALEXA_RATE_LIMIT_PER_TOKEN`/`ALEXA_RATE_LIMIT_PER_IP` (defaults 60/1000, not listed in `.env.example`).
+
+### Passport key resolution
+
+`config/passport.php:31-33`
+
+- Keys resolve from env `PASSPORT_PRIVATE_KEY`/`PASSPORT_PUBLIC_KEY` first; env empty → fallback to `storage/oauth-private.key`/`oauth-public.key`.
+- `/oauth/authorize` renders with keys injected purely via `config(['passport.private_key' => ..., 'passport.public_key' => ...])` — proven by `tests/Feature/Oauth/PassportKeyResolutionTest.php`.
+- Key contents are never documented or committed.
 
 ### Web list rules — `List\Index`
 
