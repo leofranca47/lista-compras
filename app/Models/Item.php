@@ -16,5 +16,7 @@ class Item extends Model
         'quantity',
         'user_id',
         'finish',
+        'source',
+        'original_text',
     ];
 }

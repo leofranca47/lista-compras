@@ -1,0 +1,70 @@
+<?php
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Alexa Skill Application ID
+    |--------------------------------------------------------------------------
+    |
+    | Identificador da skill registrado no Alexa Developer Console. Toda
+    | requisição recebida deve trazer este mesmo applicationId na sessão.
+    |
+    */
+
+    'application_id' => env('ALEXA_SKILL_APPLICATION_ID'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Timestamp tolerance
+    |--------------------------------------------------------------------------
+    |
+    | Tolerância máxima, em segundos, entre o timestamp da requisição e o
+    | relógio do servidor (padrão de certificação Amazon: 150 segundos).
+    |
+    */
+
+    'timestamp_tolerance' => 150,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Certificate chain
+    |--------------------------------------------------------------------------
+    |
+    | Regras para a URL HTTPS da cadeia de certificados da Amazon.
+    |
+    */
+
+    'certificate' => [
+        'required_san' => 'echo.api.amazon.com',
+        'cache_ttl_hours' => 24,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Skill OAuth client (account linking)
+    |--------------------------------------------------------------------------
+    |
+    | O client confidencial da skill é criado no Passport com as redirect URIs
+    | copiadas do Alexa Developer Console. client_id e client_secret vivem
+    | apenas no ambiente e nunca são versionados.
+    |
+    */
+
+    'client' => [
+        'name' => env('ALEXA_SKILL_CLIENT_NAME', 'Skill Alexa Minha Lista de Compras'),
+        'id' => env('ALEXA_SKILL_CLIENT_ID'),
+        'secret' => env('ALEXA_SKILL_CLIENT_SECRET'),
+        'redirect_uris' => [
+            'pitangui' => env('ALEXA_SKILL_REDIRECT_URI_PITANGUI'),
+            'layla' => env('ALEXA_SKILL_REDIRECT_URI_LAYLA'),
+            'na' => env('ALEXA_SKILL_REDIRECT_URI_NA'),
+        ],
+    ],
+
+    'scopes' => [
+        'lista:read',
+        'lista:write',
+    ],
+
+];

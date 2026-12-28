@@ -1,0 +1,144 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "minha lista de compras",
+      "intents": [
+        {
+          "name": "AdicionarItemIntent",
+          "slots": [
+            {
+              "name": "item",
+              "type": "AMAZON.SearchQuery",
+              "confirmationRequired": false,
+              "elicitationRequired": false
+            },
+            {
+              "name": "quantidade",
+              "type": "AMAZON.NUMBER",
+              "confirmationRequired": false,
+              "elicitationRequired": false
+            },
+            {
+              "name": "unidade",
+              "type": "LISTA_UNIDADE",
+              "confirmationRequired": false,
+              "elicitationRequired": false
+            }
+          ],
+          "samples": [
+            "adiciona {item}",
+            "adiciona {item} na lista",
+            "adiciona {quantidade} {item}",
+            "coloca {item} na lista",
+            "coloca {quantidade} {unidade} de {item} na lista",
+            "adiciona {quantidade} {unidade} de {item} à minha lista de compras"
+          ]
+        },
+        {
+          "name": "ListarItensIntent",
+          "slots": [],
+          "samples": [
+            "o que tem na minha lista",
+            "lê minha lista",
+            "ler minha lista de compras",
+            "o que tem na lista de compras"
+          ]
+        },
+        {
+          "name": "RemoverItemIntent",
+          "slots": [
+            {
+              "name": "item",
+              "type": "AMAZON.SearchQuery",
+              "confirmationRequired": false,
+              "elicitationRequired": false
+            }
+          ],
+          "samples": [
+            "remove {item} da lista",
+            "tira {item}",
+            "remove {item} da minha lista de compras"
+          ]
+        },
+        {
+          "name": "MarcarCompradoIntent",
+          "slots": [
+            {
+              "name": "item",
+              "type": "AMAZON.SearchQuery",
+              "confirmationRequired": false,
+              "elicitationRequired": false
+            }
+          ],
+          "samples": [
+            "marca {item} como comprado",
+            "marca {item} como comprada",
+            "marca {item} como comprado na lista",
+            "comprado {item}"
+          ]
+        },
+        {
+          "name": "AMAZON.HelpIntent"
+        },
+        {
+          "name": "AMAZON.StopIntent"
+        },
+        {
+          "name": "AMAZON.CancelIntent"
+        },
+        {
+          "name": "AMAZON.FallbackIntent"
+        }
+      ],
+      "types": [
+        {
+          "name": "LISTA_UNIDADE",
+          "values": [
+            {
+              "name": {
+                "value": "kg",
+                "synonyms": [
+                  "quilo",
+                  "quilos"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "pacote",
+                "synonyms": [
+                  "pacotes"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "caixa",
+                "synonyms": [
+                  "caixas"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "litro",
+                "synonyms": [
+                  "litros"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "dúzia",
+                "synonyms": [
+                  "duzias",
+                  "dúzias"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

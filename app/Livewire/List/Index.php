@@ -5,6 +5,7 @@ namespace App\Livewire\List;
 use App\Events\ListItemMutated;
 use App\Models\Item;
 use App\Models\User;
+use App\Services\Items\UpsertItem;
 use Illuminate\Container\Attributes\CurrentUser;
 use Illuminate\Support\Collection;
 use Livewire\Attributes\On;
@@ -71,27 +72,14 @@ class Index extends Component
             return;
         }
 
-        $item = Item::whereProduct(mb_strtoupper($this->item))
-            ->whereUserId(auth()->user()->id)
-            ->first();
+        $result = app(UpsertItem::class)->handle(
+            user: $this->user,
+            product: $this->item,
+            quantity: $this->quantity,
+        );
 
-        $isNew = empty($item);
-
-        if ($isNew) {
-            Item::create([
-                    'product' => mb_strtoupper($this->item),
-                    'quantity' => $this->quantity,
-                    'user_id' => $this->user->id,
-            ]);
-        } else {
-            $item->update([
-                'quantity' => $item->quantity + $this->quantity
-            ]);
-        }
-
-        $item = Item::whereProduct(mb_strtoupper($this->item))
-            ->whereUserId(auth()->user()->id)
-            ->first();
+        $item = $result['item'];
+        $isNew = $result['isNew'];
 
         $existsItem = array_filter($this->items->toArray(), function ($product) use ($item) {
             if ($product['id'] === $item->id) {
