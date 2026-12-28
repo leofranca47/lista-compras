@@ -2,7 +2,7 @@
 
 Ajustar a integração Alexa já criada neste projeto (Laravel + Livewire, lista.lgfsoft.com.br) com estes dados reais da skill já criada no console da Amazon:
 
-- Skill ID: `amzn1.ask.skill.124189c4-25fa-4dce-86c4-fd4af587b86b`
+- Skill ID: `amzn1.ask.skill.<id-da-skill>`
 - Nome da skill: Lista de Compras LGF
 - Nome de invocação: `minha lista l. g. f.` (troque qualquer referência anterior a "minha lista de compras" em textos de ajuda/respostas da skill)
 - Endpoint já configurado no console: `POST https://lista.lgfsoft.com.br/api/alexa`
