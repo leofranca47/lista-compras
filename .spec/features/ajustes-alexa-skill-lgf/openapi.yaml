@@ -1,0 +1,354 @@
+openapi: 3.1.0
+info:
+  title: Alexa Skill — Lista de Compras LGF (endpoint POST /api/alexa)
+  description: >-
+    Contrato CT-01 do SPEC ajustes-alexa-skill-lgf (v1.1). Documenta o shape
+    pós-mudança do AdicionarItemIntent (slot único `item` com texto livre
+    contendo quantidade e unidade) sobre o endpoint assinado existente.
+    Quantidade e unidade deixam de ser slots e passam a ser extraídas do texto
+    do slot `item` pelo backend (RF-02/RF-03). Códigos de rejeição preservados:
+    400 corpo inválido / verificação de assinatura ou applicationId falha
+    (VerifyAlexaRequest), 401 token ausente-válido, 403 escopo insuficiente,
+    500 erro interno. Sem token de acesso, o endpoint responde 200 com card
+    LinkAccount (RF-05).
+  version: 1.1.0
+servers:
+  - url: https://lista.lgfsoft.com.br
+paths:
+  /api/alexa:
+    post:
+      summary: Manipulador da skill Alexa (invocação "minha lista l. g. f.")
+      description: >-
+        Superfície única da skill. Requisição assinada (headers Signature e
+        SignatureCertChainUrl obrigatórios); o applicationId da sessão deve
+        bater com o valor da env ALEXA_SKILL_ID (RF-04). O exemplo de request
+        cobre o AdicionarItemIntent pós-mudança; respostas de outros intents
+        seguem o mesmo envelope.
+      parameters:
+        - $ref: '#/components/parameters/Signature'
+        - $ref: '#/components/parameters/SignatureCertChainUrl'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AlexaAdicionarItemRequest'
+            examples:
+              adicionarDoisPacotesDeArroz:
+                summary: Slot único com quantidade e unidade embutidas no texto
+                value:
+                  version: '1.0'
+                  session:
+                    new: false
+                    sessionId: amzn1.echo-api.session.exemplo
+                    application:
+                      applicationId: amzn1.ask.skill.<id-da-skill>
+                    user:
+                      userId: amzn1.ask.account.exemplo
+                  context:
+                    System:
+                      application:
+                        applicationId: amzn1.ask.skill.<id-da-skill>
+                      user:
+                        userId: amzn1.ask.account.exemplo
+                        accessToken: <access-token-passport>
+                      apiEndpoint: https://api.amazonalexa.com
+                  request:
+                    type: IntentRequest
+                    requestId: amzn1.echo-api.request.exemplo
+                    timestamp: '2026-12-28T12:00:00Z'
+                    locale: pt-BR
+                    intent:
+                      name: AdicionarItemIntent
+                      slots:
+                        item:
+                          name: item
+                          value: 2 pacotes de arroz
+                          confirmationStatus: NONE
+      responses:
+        '200':
+          description: >-
+            Envelope Alexa v1.0. Para AdicionarItemIntent com token válido e
+            escopos lista:read + lista:write: outputSpeech SSML pt-BR com a
+            confirmação, shouldEndSession=false, card ausente. Sem accessToken:
+            envelope com card LinkAccount e shouldEndSession=true (RF-05).
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/AlexaItemResponse'
+                  - $ref: '#/components/schemas/AlexaLinkAccountResponse'
+              examples:
+                itemAdicionado:
+                  value:
+                    version: '1.0'
+                    response:
+                      outputSpeech:
+                        type: SSML
+                        ssml: '<speak>Adicionei 2 pacotes de arroz à sua lista.</speak>'
+                      shouldEndSession: false
+                linkAccount:
+                  value:
+                    version: '1.0'
+                    response:
+                      outputSpeech:
+                        type: SSML
+                        ssml: '<speak>Você precisa vincular sua conta no aplicativo da Alexa para usar a minha lista l. g. f.</speak>'
+                      card:
+                        type: LinkAccount
+                      shouldEndSession: true
+        '400':
+          description: >-
+            Corpo JSON inválido OU verificação de assinatura/certificado/
+            timestamp/applicationId falhou em VerifyAlexaRequest (requisição
+            rejeitada antes do controller).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorMessage'
+              example:
+                message: Requisição inválida.
+        '401':
+          description: Access token presente, porém inválido ou expirado (Passport).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorMessage'
+              example:
+                message: Token inválido ou expirado.
+        '403':
+          description: Escopo insuficiente para a intent (mutação exige lista:read + lista:write).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorMessage'
+              example:
+                message: Escopo insuficiente.
+        '500':
+          description: Erro interno não tratado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorMessage'
+              example:
+                message: Não foi possível processar a requisição.
+components:
+  parameters:
+    Signature:
+      name: Signature
+      in: header
+      required: true
+      description: Assinatura Base64 (SHA256/SHA1) da Amazon sobre o corpo bruto da requisição.
+      schema:
+        type: string
+    SignatureCertChainUrl:
+      name: SignatureCertChainUrl
+      in: header
+      required: true
+      description: URL HTTPS da cadeia de certificados (host s3.amazonaws.com, path /echo.api/).
+      schema:
+        type: string
+  schemas:
+    AlexaApplication:
+      type: object
+      required:
+        - applicationId
+      properties:
+        applicationId:
+          type: string
+          description: Deve bater (hash_equals) com o valor da env ALEXA_SKILL_ID (RF-04).
+    AlexaSession:
+      type: object
+      required:
+        - new
+        - sessionId
+        - application
+      properties:
+        new:
+          type: boolean
+        sessionId:
+          type: string
+        application:
+          $ref: '#/components/schemas/AlexaApplication'
+        user:
+          $ref: '#/components/schemas/AlexaUser'
+    AlexaUser:
+      type: object
+      properties:
+        userId:
+          type: string
+        accessToken:
+          type: string
+          description: Access token do Passport obtido via account linking. Ausente gera card LinkAccount (RF-05).
+    AlexaSystem:
+      type: object
+      properties:
+        application:
+          $ref: '#/components/schemas/AlexaApplication'
+        user:
+          $ref: '#/components/schemas/AlexaUser'
+        apiEndpoint:
+          type: string
+    AlexaItemSlot:
+      type: object
+      description: >-
+        Único slot do AdicionarItemIntent pós-mudança (RF-02/RF-07). O texto
+        livre carrega quantidade e unidade opcionalmente (ex.: "2 pacotes de
+        arroz", "três dúzias de ovo", "arroz"); o backend extrai quantity
+        (dígito ou extenso 1–100; sem quantidade → 1) e unit (10 unidades do
+        vocabulário, singular/plural; abreviação apenas kg/kgs → kg; sem
+        unidade → null) e o resíduo vira o produto (resíduo vazio → a palavra
+        restante é o produto com quantity=1, unit=null).
+      required:
+        - name
+        - value
+      properties:
+        name:
+          type: string
+          const: item
+        value:
+          type: string
+          minLength: 1
+          examples:
+            - 2 pacotes de arroz
+            - três dúzias de ovo
+            - arroz
+        confirmationStatus:
+          type: string
+          enum:
+            - NONE
+            - CONFIRMED
+            - DENIED
+    AdicionarItemIntent:
+      type: object
+      description: Intent com exatamente 1 slot — os membros quantidade e unidade não existem mais (RF-02/RF-07).
+      required:
+        - name
+        - slots
+      properties:
+        name:
+          type: string
+          const: AdicionarItemIntent
+        slots:
+          type: object
+          required:
+            - item
+          properties:
+            item:
+              $ref: '#/components/schemas/AlexaItemSlot'
+          additionalProperties: false
+    AlexaAdicionarItemRequest:
+      type: object
+      required:
+        - version
+        - session
+        - context
+        - request
+      properties:
+        version:
+          type: string
+          const: '1.0'
+        session:
+          $ref: '#/components/schemas/AlexaSession'
+        context:
+          type: object
+          required:
+            - System
+          properties:
+            System:
+              $ref: '#/components/schemas/AlexaSystem'
+        request:
+          type: object
+          required:
+            - type
+            - intent
+          properties:
+            type:
+              type: string
+              const: IntentRequest
+            requestId:
+              type: string
+            timestamp:
+              type: string
+              format: date-time
+              description: Tolerância de ±150 s imposta por VerifyAlexaRequest (RNF-02).
+            locale:
+              type: string
+              const: pt-BR
+            intent:
+              $ref: '#/components/schemas/AdicionarItemIntent'
+    AlexaOutputSpeech:
+      type: object
+      required:
+        - type
+        - ssml
+      properties:
+        type:
+          type: string
+          const: SSML
+        ssml:
+          type: string
+    AlexaItemResponse:
+      type: object
+      description: Envelope v1.0 emitido por AlexaResponse::make (app/Services/Alexa/AlexaResponse.php) — adição confirmada.
+      required:
+        - version
+        - response
+      properties:
+        version:
+          type: string
+          const: '1.0'
+        response:
+          type: object
+          required:
+            - outputSpeech
+            - shouldEndSession
+          properties:
+            outputSpeech:
+              $ref: '#/components/schemas/AlexaOutputSpeech'
+            shouldEndSession:
+              type: boolean
+              const: false
+            reprompt:
+              type: object
+              properties:
+                outputSpeech:
+                  $ref: '#/components/schemas/AlexaOutputSpeech'
+    AlexaLinkAccountResponse:
+      type: object
+      description: Envelope v1.0 com card LinkAccount — retornado quando o accessToken está ausente (RF-05).
+      required:
+        - version
+        - response
+      properties:
+        version:
+          type: string
+          const: '1.0'
+        response:
+          type: object
+          required:
+            - outputSpeech
+            - card
+            - shouldEndSession
+          properties:
+            outputSpeech:
+              $ref: '#/components/schemas/AlexaOutputSpeech'
+            card:
+              type: object
+              required:
+                - type
+              properties:
+                type:
+                  type: string
+                  const: LinkAccount
+            shouldEndSession:
+              type: boolean
+              const: true
+    ErrorMessage:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: string
+          description: Mensagem pt-BR de erro (corpo não-envelope; a skill trata como falha).
