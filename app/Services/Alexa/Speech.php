@@ -6,73 +6,143 @@ class Speech
 {
     public static function welcome(): string
     {
-        return 'Olá! Eu sou a skill minha lista l. g. f. Você pode adicionar itens, como adicionar dois pacotes de arroz, ou pedir para ler sua lista de compras.';
+        return 'Despensa certa. O que quer adicionar?';
+    }
+
+    public static function welcomeReprompt(): string
+    {
+        return 'Pode falar o item.';
     }
 
     public static function help(): string
     {
-        return 'Você pode adicionar itens dizendo, por exemplo, adicione arroz, ou pedir para ler sua lista de compras. Para começar, diga minha lista l. g. f.';
+        return 'Você pode dizer: adicione leite, ou adicione pão, batata e ovos. Também posso listar, remover e marcar como comprado.';
     }
 
     public static function stop(): string
     {
-        return 'Até logo! Sua lista de compras está salva.';
+        return 'Até logo.';
     }
 
     public static function fallback(): string
     {
-        return 'Desculpe, não entendi. Diga minha lista l. g. f. para adicionar itens ou pedir para ler sua lista de compras.';
+        return 'Não entendi. Você pode dizer: adicione leite, ou adicione pão, batata e ovos.';
     }
 
     public static function linkAccount(): string
     {
-        return 'Você precisa vincular sua conta no aplicativo da Alexa para usar a skill minha lista l. g. f.';
+        return 'Você precisa vincular sua conta no aplicativo da Alexa para usar a Despensa certa.';
     }
 
     public static function missingItem(): string
     {
-        return 'Qual item você quer adicionar? Diga, por exemplo, adicionar arroz.';
+        return 'Qual item você quer adicionar? Diga, por exemplo, adicione arroz.';
     }
 
-    public static function itemAdded(string $item, int $quantity, ?string $unit = null): string
+    public static function missingItemToRemove(): string
     {
+        return 'Qual item você quer remover? Diga, por exemplo, remova arroz.';
+    }
+
+    public static function missingItemToMark(): string
+    {
+        return 'Qual item você quer marcar como comprado? Diga, por exemplo, marque arroz como comprado.';
+    }
+
+    public static function itemAdded(string $item, ?int $quantity, ?string $unit = null): string
+    {
+        $name = self::lower($item);
+
+        if ($quantity === null) {
+            return sprintf('Adicionei %s à lista.', $name);
+        }
+
         if ($unit !== null && trim($unit) !== '') {
             return sprintf(
-                'Adicionei %d %s de %s à sua lista.',
+                'Adicionei %d %s de %s à lista.',
                 $quantity,
                 self::pluralizeUnit($unit, $quantity),
-                $item
+                $name
             );
         }
 
-        return sprintf(
-            'Adicionei %d %s de %s à sua lista.',
-            $quantity,
-            $quantity === 1 ? 'unidade' : 'unidades',
-            $item
-        );
+        return sprintf('Adicionei %d %s à lista.', $quantity, $name);
     }
 
-    public static function itemMerged(string $item, int $added, int $total, ?string $unit = null): string
+    public static function itemAlreadyOnList(string $item): string
     {
-        if ($unit !== null && trim($unit) !== '') {
-            return sprintf(
-                'O item %s já estava na sua lista. Somei %d %s, totalizando %d.',
-                $item,
-                $added,
-                self::pluralizeUnit($unit, $added),
-                $total
-            );
-        }
+        return sprintf('%s já estava na lista.', self::capitalizeFirst($item));
+    }
 
-        return sprintf(
-            'O item %s já estava na sua lista. Somei %d %s, totalizando %d %s.',
-            $item,
-            $added,
-            $added === 1 ? 'unidade' : 'unidades',
-            $total,
-            $total === 1 ? 'unidade' : 'unidades'
-        );
+    public static function itemUpdated(string $item, int $quantity): string
+    {
+        return sprintf('Atualizei %s para %d.', self::lower($item), $quantity);
+    }
+
+    /**
+     * @param  array<int, string>  $names
+     */
+    public static function addedList(array $names): string
+    {
+        return sprintf('Adicionei %s à lista.', self::joinList($names));
+    }
+
+    /**
+     * @param  array<int, string>  $items
+     */
+    public static function alreadyOnList(array $items): string
+    {
+        $names = self::joinList($items);
+        $verb = count($items) > 1 ? 'estavam' : 'estava';
+
+        return sprintf('%s já %s na lista.', self::capitalizeFirst($names), $verb);
+    }
+
+    /**
+     * @param  array<int, string>  $names
+     */
+    public static function removedList(array $names): string
+    {
+        return sprintf('Removi %s da lista.', self::joinList($names));
+    }
+
+    /**
+     * @param  array<int, string>  $items
+     */
+    public static function notFoundList(array $items): string
+    {
+        $names = self::joinList($items);
+        $verb = count($items) > 1 ? 'estavam' : 'estava';
+
+        return sprintf('%s não %s na lista.', self::capitalizeFirst($names), $verb);
+    }
+
+    /**
+     * @param  array<int, string>  $names
+     */
+    public static function markedList(array $names): string
+    {
+        return sprintf('Marquei %s como comprado.', self::joinList($names));
+    }
+
+    public static function itemAlreadyPurchased(string $item): string
+    {
+        return sprintf('%s já estava comprado.', self::capitalizeFirst($item));
+    }
+
+    public static function itemRemoved(string $item): string
+    {
+        return sprintf('Removi %s da lista.', self::lower($item));
+    }
+
+    public static function itemNotFound(string $item): string
+    {
+        return sprintf('%s não estava na lista.', self::capitalizeFirst($item));
+    }
+
+    public static function itemMarkedAsPurchased(string $item): string
+    {
+        return sprintf('Marquei %s como comprado.', self::lower($item));
     }
 
     /**
@@ -83,55 +153,85 @@ class Speech
         $parts = [];
 
         foreach ($items as $item) {
-            $product = (string) data_get($item, 'product', '');
+            $product = self::capitalizeFirst((string) data_get($item, 'product', ''));
             $quantity = (int) data_get($item, 'quantity', 0);
-            $parts[] = sprintf('%d %s', $quantity, $product);
+            $parts[] = $quantity > 1 ? sprintf('%d %s', $quantity, $product) : $product;
         }
 
         if ($parts === []) {
-            return 'Sua lista de compras está vazia.';
+            return 'Sua lista está vazia.';
         }
+
+        $list = self::joinViews($parts);
 
         if ($remaining > 0) {
             return sprintf(
-                'Na sua lista você tem: %s; e mais %d %s.',
-                implode(', ', $parts),
+                'Na sua lista: %s; e mais %d %s.',
+                $list,
                 $remaining,
                 $remaining === 1 ? 'item' : 'itens'
             );
         }
 
-        return sprintf('Na sua lista você tem: %s.', implode(', ', $parts));
+        return sprintf('Na sua lista: %s.', $list);
     }
 
-    public static function missingItemToRemove(): string
+    private static function lower(string $value): string
     {
-        return 'Qual item você quer remover? Diga, por exemplo, remover arroz.';
+        return mb_strtolower(trim($value));
     }
 
-    public static function missingItemToMark(): string
+    private static function capitalizeFirst(string $value): string
     {
-        return 'Qual item você quer marcar como comprado? Diga, por exemplo, marcar arroz como comprado.';
+        $value = self::lower($value);
+
+        if ($value === '') {
+            return $value;
+        }
+
+        return mb_strtoupper(mb_substr($value, 0, 1)).mb_substr($value, 1);
     }
 
-    public static function itemRemoved(string $item): string
+    /**
+     * @param  array<int, string>  $values
+     */
+    private static function joinList(array $values): string
     {
-        return sprintf('Removi %s da sua lista.', $item);
+        $parts = [];
+
+        foreach ($values as $value) {
+            $normalized = self::lower($value);
+
+            if ($normalized !== '') {
+                $parts[] = $normalized;
+            }
+        }
+
+        return self::joinViews($parts);
     }
 
-    public static function itemAlreadyPurchased(string $item): string
+    /**
+     * @param  array<int, string>  $parts
+     */
+    private static function joinViews(array $parts): string
     {
-        return sprintf('%s já está marcado como comprado na sua lista.', $item);
-    }
+        $count = count($parts);
 
-    public static function itemMarkedAsPurchased(string $item): string
-    {
-        return sprintf('Marquei %s como comprado na sua lista.', $item);
-    }
+        if ($count === 0) {
+            return '';
+        }
 
-    public static function itemNotFound(string $item): string
-    {
-        return sprintf('Não encontrei %s na sua lista.', $item);
+        if ($count === 1) {
+            return $parts[0];
+        }
+
+        if ($count === 2) {
+            return $parts[0].' e '.$parts[1];
+        }
+
+        $last = array_pop($parts);
+
+        return implode(', ', $parts).' e '.$last;
     }
 
     private static function pluralizeUnit(string $unit, int $quantity): string

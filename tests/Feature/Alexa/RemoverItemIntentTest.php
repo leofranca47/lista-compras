@@ -46,7 +46,7 @@ it('soft deletes an active item belonging to the token owner, broadcasts deleted
 
     expect((string) $response->json('response.outputSpeech.ssml'))
         ->toContain('Removi')
-        ->toContain('ARROZ');
+        ->toContain('arroz');
 
     $item->refresh();
 
@@ -88,8 +88,7 @@ it('responds not found without mutating when the item does not exist', function 
         ->assertJsonPath('response.shouldEndSession', false);
 
     expect((string) $response->json('response.outputSpeech.ssml'))
-        ->toContain('Não encontrei')
-        ->toContain('arroz')
+        ->toContain('Arroz não estava na lista')
         ->and(Item::whereUserId($owner->id)->count())->toBe(0)
         ->and(Item::whereUserId($other->id)->count())->toBe(1);
 
@@ -112,7 +111,7 @@ it('treats an item present only in the trash as not found without mutating', fun
 
     $response->assertOk();
 
-    expect((string) $response->json('response.outputSpeech.ssml'))->toContain('Não encontrei');
+    expect((string) $response->json('response.outputSpeech.ssml'))->toContain('não estava na lista');
 
     $deleted->refresh();
 
@@ -141,7 +140,7 @@ it('does not remove an item owned by another user', function () {
 
     expect($otherItem->trashed())->toBeFalse()
         ->and($otherItem->quantity)->toBe(5)
-        ->and((string) $response->json('response.outputSpeech.ssml'))->toContain('Não encontrei');
+        ->and((string) $response->json('response.outputSpeech.ssml'))->toContain('não estava na lista');
 
     Event::assertNotDispatched(ListItemMutated::class);
 });

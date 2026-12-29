@@ -38,7 +38,7 @@ it('creates a new item from a single digit slot with extracted quantity and unit
     expect($speech)->toContain('arroz')
         ->and($speech)->toContain('2')
         ->and($speech)->toContain('pacotes')
-        ->and($speech)->toContain('à sua lista');
+        ->and($speech)->toContain('à lista');
 
     $item = Item::whereUserId($owner->id)->firstOrFail();
 
@@ -216,8 +216,8 @@ it('merges quantity into an existing item without changing its original metadata
         ->and($existing->source)->toBe('web')
         ->and($existing->original_text)->toBe('arroz cadastrado na web')
         ->and(Item::whereUserId($owner->id)->count())->toBe(1)
-        ->and($speech)->toContain('já estava')
-        ->and($speech)->toContain('2')
+        ->and($speech)->toContain('Atualizei')
+        ->and($speech)->toContain('arroz')
         ->and($speech)->toContain('3');
 
     Event::assertDispatchedTimes(ListItemMutated::class, 1);

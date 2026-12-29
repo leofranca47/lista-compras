@@ -72,7 +72,11 @@ class AlexaResponse
      */
     public static function welcome(): array
     {
-        return self::make(Speech::welcome(), shouldEndSession: false);
+        return self::make(
+            text: Speech::welcome(),
+            shouldEndSession: false,
+            reprompt: Speech::welcomeReprompt(),
+        );
     }
 
     /**

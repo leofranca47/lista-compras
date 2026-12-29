@@ -81,7 +81,7 @@ class AlexaSkillController
                 $exception::class
             ));
 
-            return response()->json(['message' => 'Não foi possível processar a requisição.'], 500);
+            return response()->json(AlexaResponse::make('Não consegui agora. Tenta de novo.', shouldEndSession: false));
         }
     }
 }

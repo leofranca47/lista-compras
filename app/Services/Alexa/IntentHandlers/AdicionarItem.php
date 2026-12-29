@@ -66,7 +66,7 @@ class AdicionarItem
 
         $speech = $isNew
             ? Speech::itemAdded($product, $quantity, $unit)
-            : Speech::itemMerged($product, $quantity, $item->quantity, $unit);
+            : Speech::itemUpdated($product, $item->quantity);
 
         return AlexaResponse::make($speech, shouldEndSession: false);
     }

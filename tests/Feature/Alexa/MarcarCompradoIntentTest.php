@@ -46,7 +46,7 @@ it('marks an active item as purchased, broadcasts toggled and confirms by voice'
 
     expect((string) $response->json('response.outputSpeech.ssml'))
         ->toContain('Marquei')
-        ->toContain('ARROZ')
+        ->toContain('arroz')
         ->toContain('comprado');
 
     $item->refresh();
@@ -86,7 +86,7 @@ it('is idempotent when the item is already purchased and informs its state witho
 
     $speech = (string) $response->json('response.outputSpeech.ssml');
 
-    expect($speech)->toContain('já está')
+    expect($speech)->toContain('já estava')
         ->and($speech)->toContain('comprado');
 
     $item->refresh();
@@ -113,8 +113,7 @@ it('responds not found without mutating when the item does not exist', function 
     $response->assertOk();
 
     expect((string) $response->json('response.outputSpeech.ssml'))
-        ->toContain('Não encontrei')
-        ->toContain('arroz')
+        ->toContain('Arroz não estava na lista')
         ->and(Item::whereUserId($owner->id)->count())->toBe(0)
         ->and((bool) Item::whereUserId($other->id)->firstOrFail()->finish)->toBeFalse();
 
@@ -136,7 +135,7 @@ it('treats an item present only in the trash as not found', function () {
 
     $response->assertOk();
 
-    expect((string) $response->json('response.outputSpeech.ssml'))->toContain('Não encontrei');
+    expect((string) $response->json('response.outputSpeech.ssml'))->toContain('não estava na lista');
 
     $trashed = Item::withTrashed()->findOrFail($deleted->id);
 

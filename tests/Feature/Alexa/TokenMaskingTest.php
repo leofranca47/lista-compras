@@ -69,15 +69,19 @@ it('returns a clean error without stack trace or SQL when an exception occurs in
 
     $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
 
-    $response->assertStatus(500);
+    $response->assertOk()
+        ->assertJsonPath('version', '1.0')
+        ->assertJsonPath('response.shouldEndSession', false);
 
     $body = (string) $response->getContent();
 
-    expect($response->json('message'))->toContain('Não foi possível processar')
+    expect((string) $response->json('response.outputSpeech.ssml'))
+        ->toContain('Não consegui agora. Tenta de novo.')
         ->and($body)->not->toContain('SQLSTATE')
         ->and($body)->not->toContain('RuntimeException')
         ->and($body)->not->toContain('trace')
         ->and($body)->not->toContain('#0')
+        ->and($body)->not->toContain('Não foi possível processar a requisição.')
         ->and($body)->not->toContain($token);
 
     Log::shouldHaveReceived('error')->withArgs(function (string $message) use ($masked, $token) {

@@ -78,7 +78,7 @@ it('returns 403 without an Alexa envelope when a read-only token tries a mutatio
     expect(Item::whereUserId($user->id)->count())->toBe(0);
 });
 
-it('responds to a LaunchRequest with a Portuguese greeting', function () {
+it('responds to a LaunchRequest with the short welcome and reprompt', function () {
     $user = User::factory()->create();
     Passport::actingAs($user, ['lista:read']);
 
@@ -90,13 +90,14 @@ it('responds to a LaunchRequest with a Portuguese greeting', function () {
 
     $response->assertOk()
         ->assertJsonPath('version', '1.0')
-        ->assertJsonPath('response.shouldEndSession', false);
+        ->assertJsonPath('response.shouldEndSession', false)
+        ->assertJsonPath('response.reprompt.outputSpeech.ssml', '<speak>Pode falar o item.</speak>');
 
     $speech = (string) $response->json('response.outputSpeech.ssml');
 
-    expect($speech)->toContain('Olá')
-        ->and($speech)->toContain('lista de compras')
-        ->and($speech)->toContain('adicionar');
+    expect($speech)->toContain('Despensa certa')
+        ->and($speech)->not->toContain('Olá')
+        ->and($speech)->not->toContain('lista de compras');
 });
 
 it('returns 200 without outputSpeech and without error log for SessionEndedRequest', function () {
@@ -136,8 +137,8 @@ it('responds in Portuguese to Help, Stop, Cancel and Fallback intents', function
 
     expect((string) $response->json('response.outputSpeech.ssml'))->toContain($expectedText);
 })->with([
-    'help' => ['AMAZON.HelpIntent', 'adicionar', false],
+    'help' => ['AMAZON.HelpIntent', 'adicione', false],
     'stop' => ['AMAZON.StopIntent', 'Até logo', true],
     'cancel' => ['AMAZON.CancelIntent', 'Até logo', true],
-    'fallback' => ['AMAZON.FallbackIntent', 'não entendi', false],
+    'fallback' => ['AMAZON.FallbackIntent', 'Não entendi', false],
 ]);

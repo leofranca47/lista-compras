@@ -44,12 +44,12 @@ it('lists at most 10 items with quantities and summarizes the remaining ones', f
     expect($speech)->toContain('e mais 3 itens');
 
     for ($i = 1; $i <= 10; $i++) {
-        expect($speech)->toContain(sprintf('%d ITEM%02d', $i, $i));
+        expect($speech)->toContain(sprintf('Item%02d', $i));
     }
 
-    expect($speech)->not->toContain('ITEM11')
-        ->and($speech)->not->toContain('ITEM12')
-        ->and($speech)->not->toContain('ITEM13');
+    expect($speech)->not->toContain('Item11')
+        ->and($speech)->not->toContain('Item12')
+        ->and($speech)->not->toContain('Item13');
 });
 
 it('orders items by finish asc and id asc', function () {
@@ -68,13 +68,13 @@ it('orders items by finish asc and id asc', function () {
     $response->assertOk();
     $speech = (string) $response->json('response.outputSpeech.ssml');
 
-    expect($speech)->toContain('PENDENTE PRIMEIRO')
-        ->and($speech)->toContain('PENDENTE SEGUNDO')
-        ->and($speech)->toContain('COMPRADO PRIMEIRO')
-        ->and($speech)->toContain('COMPRADO SEGUNDO')
-        ->and(strpos($speech, 'PENDENTE PRIMEIRO'))->toBeLessThan(strpos($speech, 'PENDENTE SEGUNDO'))
-        ->and(strpos($speech, 'PENDENTE SEGUNDO'))->toBeLessThan(strpos($speech, 'COMPRADO PRIMEIRO'))
-        ->and(strpos($speech, 'COMPRADO PRIMEIRO'))->toBeLessThan(strpos($speech, 'COMPRADO SEGUNDO'));
+    expect($speech)->toContain('Pendente primeiro')
+        ->and($speech)->toContain('Pendente segundo')
+        ->and($speech)->toContain('Comprado primeiro')
+        ->and($speech)->toContain('Comprado segundo')
+        ->and(strpos($speech, 'Pendente primeiro'))->toBeLessThan(strpos($speech, 'Pendente segundo'))
+        ->and(strpos($speech, 'Pendente segundo'))->toBeLessThan(strpos($speech, 'Comprado primeiro'))
+        ->and(strpos($speech, 'Comprado primeiro'))->toBeLessThan(strpos($speech, 'Comprado segundo'));
 });
 
 it('mentions all items without a summary when there are 10 or fewer', function () {
@@ -91,8 +91,8 @@ it('mentions all items without a summary when there are 10 or fewer', function (
     $response->assertOk();
     $speech = (string) $response->json('response.outputSpeech.ssml');
 
-    expect($speech)->toContain('2 ARROZ')
-        ->and($speech)->toContain('1 FEIJAO')
+    expect($speech)->toContain('2 Arroz')
+        ->and($speech)->toContain('Feijao')
         ->and($speech)->not->toContain('e mais');
 });
 
@@ -113,9 +113,9 @@ it('lists only active items belonging to the token owner', function () {
     $response->assertOk();
     $speech = (string) $response->json('response.outputSpeech.ssml');
 
-    expect($speech)->toContain('ARROZ')
-        ->and($speech)->not->toContain('ARROZ DELETADO')
-        ->and($speech)->not->toContain('ITEM DE OUTRO');
+    expect($speech)->toContain('Arroz')
+        ->and($speech)->not->toContain('Arroz deletado')
+        ->and($speech)->not->toContain('Item de outro');
 });
 
 it('responds that the list is empty when there are no active items', function () {
