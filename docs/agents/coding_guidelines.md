@@ -4,48 +4,41 @@
 
 ## AS IS — Current state
 
-### 1. Alexa skill logic lives in service classes, not controllers
+### 1. Thin HTTP surface, logic in services
 
-Controller (`AlexaSkillController`) only parses, logs with masked token, and delegates; verification, token/scope resolution, intent dispatch, text extraction and speech building are separate classes under `app/Services/Alexa/` (IntentDispatcher, RequestVerifier, VerificationResult, TokenResolver, AlexaResponse, Speech, QuantityUnitExtractor, IntentHandlers/). Enforced by observed convention + `phpstan.neon` level 5 on `app/` (Larastan ^3.1).
+- Controllers and middleware only decode/route/map errors (`AlexaSkillController.php:21-86`); intent logic, parsing, speech and upsert semantics live in `app/Services/Alexa/*` and `app/Services/Items/UpsertItem.php`.
+- Web features are Livewire 3 components under `app/Livewire/` — every route body is a component or view (`routes/web.php:12-22`).
 
-### 2. Failure paths return typed result objects, never bare booleans
+### 2. Shared upsert for both surfaces
 
-`RequestVerifier::verify()` returns a `final readonly class VerificationResult` — `ok()` or `fail(reason)` with 9 reason-code constants (`cert_url_invalid`, `san_mismatch`, `chain_invalid`, `signature_invalid`, `timestamp_expired`, `application_id_mismatch`, `missing_headers`, `empty_body`, `invalid_payload`, `chain_fetch_failed`) (`app/Services/Alexa/VerificationResult.php:7-52`); `VerifyAlexaRequest` rejects 400 and logs `['reason' => $result->reason()]` (`app/Http/Middleware/VerifyAlexaRequest.php:20-26`). Verified behavior, not just pass/fail — a rejection is diagnosable from logs.
+- Web and Alexa mutations go through the same `UpsertItem::handle()` — web calls it without `mode` (defaults `merge`, `app/Livewire/List/Index.php:75-79`), Alexa passes `mode: 'set'` with `source: 'alexa'`, `originalText`, `unit` (`AdicionarItem.php:81-89`).
+- Rationale: one place guarantees product normalization (MB_UPPER) and quantity semantics; mode validated against `['merge','set']` with `InvalidArgumentException` (`UpsertItem.php:23-25`).
 
-### 3. Web and voice share one upsert path
+### 3. Typed, reason-carrying failure paths
 
-Both `List\Index::save()` and the `AdicionarItem` handler call `UpsertItem::handle()` — product normalized `mb_strtoupper(trim())`, existing item merges quantity instead of replacing (`app/Livewire/List/Index.php:75-79`, `app/Services/Items/UpsertItem.php:21-42`). Never query/insert items from both surfaces independently.
+- Alexa verification returns typed reason codes from `VerificationResult` (9 codes); middleware converts to HTTP 400 + `Log::warning('Alexa request rejected', ['reason' => ...])` (`app/Services/Alexa/RequestVerifier.php`, `app/Http/Middleware/VerifyAlexaRequest.php`).
+- Skill errors never leak internals: catch-all replies `'Não consegui agora. Tenta de novo.'` (`AlexaSkillController.php:84`); tokens are masked (`first 4 chars + length`, `TokenResolver.php:26-39`).
 
-### 4. All user-facing strings in pt-BR
+### 4. Every mutation broadcasts
 
-Validation messages (`app/Livewire/List/Index.php:194-201`), dialog texts (`:143-150`), Alexa speech (`app/Services/Alexa/Speech.php:7-135`), and controller error JSON (`app/Http/Controllers/AlexaSkillController.php:26,55,63,84`) are pt-BR. Observed convention across every surface.
+- Web and voice item changes fire `ListItemMutated` on private `list.{userId}` so other tabs reconcile (`Index.php:107-114`, `AdicionarItem.php:203-213`).
 
-### 5. Single-slot Alexa model: parse free text, never add slots
+### 5. pt-BR everywhere user-facing
 
-`AdicionarItemIntent` carries exactly one slot `item` of type `AMAZON.SearchQuery`; quantity and unit are parsed server-side from the raw slot text by `QuantityUnitExtractor` — never by adding `quantidade`/`unidade` slots or a custom slot type (`resources/skill/interaction-model.json:7-15`, guarded by `tests/Feature/Alexa/InteractionModelTest.php`).
+- All strings (validation messages `Index.php:194-201`, dialogs, Alexa speech `app/Services/Alexa/Speech.php`) are pt-BR; joins follow `2='A e B'`, `3+='A, B e C'` (`Speech.php:216-235`).
 
-### 6. Every item mutation broadcasts `ListItemMutated`
+### Enforcement
 
-Web save/toggle/delete and the Alexa mutation handlers fire `ListItemMutated` on private channel `list.{userId}` so open tabs `reconcile()` (`app/Livewire/List/Index.php:61-68,107-114,133-140,156-163`; `app/Events/ListItemMutated.php:13-26`). Skipping the broadcast breaks realtime sync.
-
-### 7. Secrets never logged raw
-
-Alexa access tokens are masked before logging — first 4 chars + length, `****(len n)` when shorter (`TokenResolver::mask`, `app/Services/Alexa/TokenResolver.php:26-39`; used in `AlexaSkillController.php:34,41`); Passport client id/secret live only in env (`config/alexa.php:57-66`); `storage/oauth-*.key` contents are never documented or exposed. Covered by `tests/Feature/Alexa/TokenMaskingTest.php`.
-
-### 8. Blade layouts are null-safe for guests
-
-`resources/views/layouts/app.blade.php` uses `auth()->user()?->name` and `{{ $slot ?? '' }}` so pages render without an authenticated session; covered by `tests/Feature/Auth/OfflineLayoutTest.php`.
-
-### 9. Behavior changes ship with Pest tests mirroring structure
-
-Alexa tests in `tests/Feature/Alexa/` (e.g. rewritten `RequestVerificationTest.php`, `QuantityUnitExtractorTest`, `RateLimitTest`), OAuth in `tests/Feature/Oauth/` (e.g. `PassportKeyResolutionTest`), Livewire in `tests/Feature/Livewire/`; request building + trust-store helpers via `tests/Support/AlexaRequestFactory.php`, mini-PKI fixtures in `tests/Fixtures/Alexa/` (regeneration commands in its `README.md`). Enforced socially — the CI gate `composer ci` runs Pint test-mode + PHPStan + Pest (`composer.json:81-86`); no CI workflow files exist.
-
-### 10. PSR-12 formatting via Pint
-
-`pint.json` preset `psr12`; format with `./vendor/bin/pint`. `.editorconfig` governs editor settings.
+| Rule | Enforcement |
+|---|---|
+| PSR-12 style | `pint.json` preset psr12; run `./vendor/bin/pint`; gate via `composer ci` (Pint test-mode) |
+| Static analysis level 5 on `app/` | `phpstan.neon` (Larastan ^3.1); gate via `composer ci` |
+| Editor settings | `.editorconfig` |
+| No pre-commit hooks | None found — gate is manual `composer ci` |
+| Tests mirror structure | Alexa in `tests/Feature/Alexa/`, OAuth in `tests/Feature/Oauth/`, UpsertItem in `tests/Feature/Services/Items/` (observed) |
 
 ## Related documents
 
-- [tech_stack.md](tech_stack.md) — tool versions and command stack
-- [domain_rules.md](domain_rules.md) — the business rules these patterns encode
-- [api_contracts.md](api_contracts.md) — route and payload contracts
+- [domain_rules.md](domain_rules.md) — merge/set semantics, splitter/extractor rules
+- [tech_stack.md](tech_stack.md) — runner, linter and command stack
+- [architecture.md](architecture.md) — layer ownership boundaries

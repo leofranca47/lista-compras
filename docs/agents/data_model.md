@@ -6,48 +6,53 @@
 
 ### Entities
 
-**Item** (`app/Models/Item.php:9-22`; migration `2025_07_10_070548_create_items_table.php` + `2026_12_28_000001_add_source_and_original_text_to_items_table.php` + `2026_12_28_000002_add_unit_to_items_table.php`)
+#### `items` (primary entity — `app/Models/Item.php`)
 
-| Column | Type | Constraints |
+| Attribute | Type | Notes |
 |---|---|---|
-| id | bigint PK | auto |
-| product | string | normalized `mb_strtoupper(trim())` by `UpsertItem` (`app/Services/Items/UpsertItem.php:21`) |
-| quantity | integer | floor 1 on write; merge sums on re-add (`UpsertItem.php:32,40`) |
-| finish | boolean | default false (`create_items_table.php:14`); toggled by web and `MarcarCompradoIntent` |
-| user_id | unsignedBigInteger | FK → users.id (`create_items_table.php:15-16`) |
-| source | string | default 'web'; 'alexa' for voice writes |
-| original_text | string, nullable | raw Alexa slot text (e.g. "dois pacotes de arroz") |
-| unit | string, nullable | canonical unit from `QuantityUnitExtractor` (kg, pacote, caixa, litro, dúzia, garrafa, lata, saco, bandeja, unidade) |
-| deleted_at | timestamp, nullable | SoftDeletes (`app/Models/Item.php:11`); restore via `List\Trash` |
-| created_at / updated_at | timestamps | — |
+| `id` | bigint PK | auto |
+| `product` | string | normalized `mb_strtoupper(trim())` by `UpsertItem.php:27` |
+| `quantity` | integer | min 1 enforced by `max(1, $quantity)` (`UpsertItem.php:38,46,51`) |
+| `finish` | boolean, default false | purchased flag; `false` = pending |
+| `user_id` | unsignedBigInteger FK → `users.id` | per-user lists |
+| `source` | string, default 'web' | 'web' or 'alexa' |
+| `original_text` | string nullable | original spoken utterance part |
+| `unit` | string nullable | canonical pt-BR unit (kg, g, l, ml, …) |
+| `deleted_at` | timestamp nullable | soft deletes (`SoftDeletes` on model) |
+| created_at/updated_at | timestamps | — |
 
-Fillable: `product, quantity, user_id, finish, source, original_text, unit` (`app/Models/Item.php:14-22`).
+- Fillable: `product, quantity, user_id, finish, source, original_text, unit` (`Item.php`).
+- Invariants: uniqueness is by `(user_id, product)` lookup (`Item::whereProduct(...)->whereUserId(...)`, `UpsertItem.php:29-31`) — no unique index in migration.
+- Base table: `database/migrations/2025_07_10_070548_create_items_table.php`; `source`/`original_text` added by `2026_12_28_000001_add_source_and_original_text_to_items_table.php`; `unit` by `2026_12_28_000002_add_unit_to_items_table.php`.
 
-Invariants (service-enforced, not DB constraints):
-- Product uniqueness per user is by normalized exact match, no unique index (`UpsertItem.php:23-25`).
-- Quantity ≥ 1 always (`UpsertItem.php:32,40`; `QuantityUnitExtractor.php:172-179`).
+#### `users`
 
-**User** (`app/Models/User.php`) — Laravel default + `HasApiTokens` (Passport), Spatie `HasRoles` (roles `user`/`admin` seeded by `database/seeders/RoleSeeder.php`). Migrations `0001_01_01_000000_create_users_table.php`, `2026_02_09_105816_create_permission_tables.php`, `2026_02_09_120512_delete_users_fake.php`.
+- Laravel 12 default (`0001_01_01_000000_create_users_table.php`); `app/Models/User.php` uses `HasApiTokens` (Passport).
+- Roles via Spatie `spatie/laravel-permission`: `user`, `admin` (`database/seeders/RoleSeeder.php`, `2026_02_09_105816_create_permission_tables.php`).
 
-**OAuth (Passport ^13.15)** — migrations `2026_12_28_135924…135928`: `oauth_auth_codes`, `oauth_access_tokens`, `oauth_refresh_tokens`, `oauth_clients`, `oauth_device_codes`. Confidential skill client 'Alexa Lista de Compras LGF' (`config/alexa.php:58`); access tokens 60min, refresh 10 years (`app/Providers/AppServiceProvider.php:29-30`). Keys resolve from env `PASSPORT_PRIVATE_KEY`/`PASSPORT_PUBLIC_KEY` (`config/passport.php:31-33`), falling back to `storage/oauth-private.key` / `oauth-public.key` — never committed, contents never documented; config-only injection proven by `tests/Feature/Oauth/PassportKeyResolutionTest.php`.
+#### OAuth (Passport)
 
-### Cache
+- `oauth_access_tokens`, `oauth_refresh_tokens`, `oauth_clients`, `oauth_auth_codes`, `oauth_device_codes` (migrations `2026_12_28_135924`…`135928`).
+- Access tokens 60 min, refresh 10 years (`AppServiceProvider.php:29-30`); scopes `lista:read`, `lista:write` (`AppServiceProvider.php:24-27`).
 
-- Alexa cert chains: `Cache` store (default `file` via `CACHE_STORE`), key `alexa.certificate_chain.{sha256(url)}`, TTL `alexa.certificate.cache_ttl_hours` = 24h (`app/Services/Alexa/RequestVerifier.php:115-144`; `config/alexa.php:38-44`).
-- Rate limiter counters: cache-backed `RateLimiter` (`app/Providers/AppServiceProvider.php:32-49`).
+#### Infrastructure tables
+
+- `cache`, `jobs` (`0001_01_01_000001/2`) — queue driver is `database` (QUEUE_CONNECTION).
 
 ### Storage
 
-| Aspect | Value |
-|---|---|
-| Engine | SQLite default dev (`database/database.sqlite`); `DB_CONNECTION` in `.env.example` |
-| Schema location | `database/migrations/` |
-| Migration tool | Laravel migrations (`php artisan migrate`) |
-| Seeders | `RoleSeeder` ('user', 'admin') via `php artisan db:seed` |
-| Passport keys | env `PASSPORT_*_KEY` (`config/passport.php:31-33`) or `php artisan passport:keys` → `storage/oauth-*.key` |
+- Engine: SQLite by default (`DB_CONNECTION`, `database/database.sqlite`); configurable via `DB_*` env.
+- Migration tool: Laravel migrations under `database/migrations/`; seeders under `database/seeders/` (`RoleSeeder`).
+- Passport keys: `env('PASSPORT_PRIVATE_KEY')`/`env('PASSPORT_PUBLIC_KEY')` first, `storage/oauth-*.key` fallback (`config/passport.php`).
+
+### Cache
+
+- Alexa cert chains cached 24h — `alexa.certificate.cache_ttl_hours` (`config/alexa.php:40`), fetched by `RequestVerifier`.
+- Test env uses `CACHE_STORE=array` (`phpunit.xml`).
+- No application-level domain caching implemented.
 
 ## Related documents
 
-- [domain_rules.md](domain_rules.md) — merge/normalization rules enforced on these entities
-- [api_contracts.md](api_contracts.md) — payloads persisted through these tables
-- [dependencies.md](dependencies.md) — Passport/Spatie package roles
+- [domain_rules.md](domain_rules.md) — merge/set semantics and quantity invariants
+- [api_contracts.md](api_contracts.md) — payloads that mutate these entities
+- [dependencies.md](dependencies.md) — Passport, Spatie and storage drivers

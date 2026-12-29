@@ -6,120 +6,111 @@
 
 ### Style
 
-Monolithic Laravel 12 MVC + Livewire 3 component tree for web, with a hexagonal-style Alexa service layer (controller → verifier/dispatcher → intent handlers → shared domain service) grafted on for the voice surface.
+Layered Laravel 12 monolith: HTTP controllers (thin) + Livewire 3 components (web) + service classes under `app/Services/` (Alexa voice pipeline, shared item upsert, OAuth) + Eloquent models. Single deployable, no modules/packages.
 
 ### Directory layout
 
 ```
 app/
-  Events/ListItemMutated.php          # ShouldBroadcast on private list.{userId}
-  Http/
-    Controllers/
-      AlexaSkillController.php       # POST /api/alexa entrypoint
-      Auth/                           # Breeze session auth controllers
-    Middleware/
-      NoCacheMiddleware.php          # alias 'nocache' on guest auth routes
-      VerifyAlexaRequest.php         # rejects 400 + Log::warning with reason code
-    Requests/Auth/LoginRequest.php
-  Livewire/
-    List/{Index,Trash}.php           # shopping list UI + soft-delete trash
-    User/{ConnectedDevices,Profile}   # Passport token mgmt, profile
-    Users/{Create,Delete,Index,Update} # admin CRUD, role:admin
-    Traits/Alert.php
-  Models/{Item,User}.php             # Item soft deletes; User HasApiTokens
-  Providers/AppServiceProvider.php   # Passport config + 'alexa' rate limiter
-  Services/
-    Alexa/
-      AlexaResponse.php              # SSML response envelope builder
-      IntentDispatcher.php           # intent name → handler match
-      QuantityUnitExtractor.php      # free-text → quantity/unit/product
-      RequestVerifier.php            # ordered checks, trust-store-anchored chain
-      Speech.php                     # pt-BR strings, invocation 'minha lista l. g. f.'
-      TokenResolver.php              # Passport token → User, scope checks, masking
-      VerificationResult.php         # readonly result, 9 typed reason codes
-      IntentHandlers/{AdicionarItem,ListarItens,MarcarComprado,RemoverItem}.php
-    Items/UpsertItem.php             # shared web+alexa upsert/merge
-    Oauth/AccessTokenResponse.php    # Passport token JSON shape
-  View/Components/{AppLayout,GuestLayout}
-config/                              # alexa, auth, passport (keys via env), reverb, permission, livewire, laravelpwa
-database/
-  migrations/                        # users/cache/jobs, items (+source/original_text/unit), permission, oauth_* Passport
-  seeders/RoleSeeder.php             # 'user','admin'
-docs/
-  agents/                           # this generated tree
-  skill/                             # hand-written ops docs (not pipeline-owned)
-resources/
-  js/                                # Echo bootstrap, list reconcile listener
-  skill/interaction-model.json        # Alexa pt-BR model, single slot 'item'
-  views/                             # Blade + Livewire views (layouts null-safe for guests)
-routes/{api,web,auth,channels,console}.php
-tests/
-  Feature/{Alexa,Auth,Broadcast,Events,Livewire,Oauth}
-  Fixtures/Alexa/                    # mini-PKI: test-trust-store.pem (root CA),
-                                      # cert_chain.pem (leaf+intermediate, no root),
-                                      # cert_chain_wrong_san.pem, private.pem, README
-  Support/AlexaRequestFactory.php    # payload builders + signing + trust-store helpers
+├── Events/                  # ListItemMutated (ShouldBroadcast, private list.{userId})
+├── Http/
+│   ├── Controllers/         # AlexaSkillController (only API controller) + Auth (Breeze)
+│   └── Middleware/           # VerifyAlexaRequest (signature/cert chain), NoCacheMiddleware
+├── Livewire/                 # Web UI components
+│   ├── List/                 # Index (CRUD), Trash (restore soft-deleted)
+│   ├── User/                 # Profile, ConnectedDevices
+│   ├── Users/                # Admin CRUD (role:admin)
+│   └── Traits/Alert.php
+├── Models/                   # Item (SoftDeletes), User (HasApiTokens)
+├── Providers/                # AppServiceProvider: Passport scopes, token TTLs, alexa rate limiter
+├── Services/
+│   ├── Alexa/                # Voice pipeline
+│   │   ├── AlexaResponse.php # SSML envelope builder (version 1.0)
+│   │   ├── IntentDispatcher.php
+│   │   ├── IntentHandlers/   # AdicionarItem, RemoverItem, MarcarComprado, ListarItens
+│   │   ├── ItemTextSplitter.php    # multi-item split on commas / ' e '
+│   │   ├── QuantityUnitExtractor.php # pt-BR quantity + unit parsing
+│   │   ├── RequestVerifier.php      # cert chain + signature verification
+│   │   ├── Speech.php               # pt-BR strings, 'Despensa certa' brand
+│   │   ├── TokenResolver.php       # Passport token → User, scope matrix
+│   │   └── VerificationResult.php
+│   ├── Items/UpsertItem.php  # shared web+Alexa upsert (mode merge|set)
+│   └── Oauth/AccessTokenResponse.php
+└── View/Components/          # AppLayout, GuestLayout
+resources/skill/interaction-model.json  # Alexa interaction model (invocationName 'minha lista l. g. f.')
+routes/                       # api.php (POST /api/alexa), web.php, auth.php, channels.php
+tests/                        # Feature/{Alexa,Auth,Broadcast,Events,Livewire,...}, Fixtures/Alexa (mini-PKI), Support/AlexaRequestFactory.php
 ```
 
 ### Layer responsibilities
 
 | Layer | Owns | Does NOT own |
 |---|---|---|
-| HTTP (`app/Http`) | Request parsing, middleware gating, JSON responses, rejection logging | Business rules, persistence logic |
-| Livewire (`app/Livewire`) | Web UI state, validation, user dialogs | Direct item-merge arithmetic (delegates to `UpsertItem`) |
-| Alexa services (`app/Services/Alexa`) | Request verification + typed reason codes, token/scope resolution, intent dispatch, free-text quantity/unit extraction, speech/response building | Web UI, item persistence (delegates to `UpsertItem`) |
-| Shared domain (`app/Services/Items`) | Product normalization, create-vs-merge decision, quantity floor | HTTP/Livewire/Alexa concerns |
-| Models (`app/Models`) | Fillable, soft deletes, `HasApiTokens` | Query orchestration |
-| Broadcast (`app/Events`, `routes/channels.php`) | Channel naming, payload shape | Persistence |
+| Routes (`routes/`) | Endpoint wiring, middleware groups (`api.php:7-10`, `web.php:12-22`) | Business logic |
+| Controllers (`AlexaSkillController`) | Payload decode, request-type routing, auth/scope gates, error mapping (400/401/403/catch-all) | Intent logic, upserts |
+| Livewire components | Web UI state, validation, item rendering, broadcasts | Voice parsing, upsert semantics (delegates to `UpsertItem`) |
+| Services/Alexa | Splitting, pt-BR extraction, intents, speech, envelopes, token/scope resolution, verification | Persistence rules (delegates to `UpsertItem`) |
+| Services/Items (`UpsertItem`) | Product normalization (MB_UPPER), merge/set quantity semantics, Item creation | Speech, broadcast (callers broadcast) |
+| Models | Fillable, SoftDeletes, relationships | Query policy beyond own table |
+| Events | Broadcast channel shape | Mutation logic |
 
 ### External integration points
 
 | System | Client/config | Notes |
 |---|---|---|
-| Alexa service | `routes/api.php:7-10`, `config/alexa.php` | Signed JSON; `application_id` from `env('ALEXA_SKILL_ID')` (`config/alexa.php:15`) |
-| Amazon S3 cert chain | `RequestVerifier::fetchCertificateChain` HTTP GET, 5s timeout, cached 24h (`app/Services/Alexa/RequestVerifier.php:115-144`) | Host restricted to `s3.amazonaws.com`, path `/echo.api/` (`:79-113`) |
-| System/PHP trust store | `RequestVerifier::resolveTrustStorePath` (`app/Services/Alexa/RequestVerifier.php:196-245`) | Chain anchor: `alexa.certificate.trust_store` → ini `openssl.cafile` → `openssl_get_cert_locations()` default cert file/dir; NOT last-cert self-signature |
-| Passport OAuth2 | `app/Providers/AppServiceProvider.php:21-30`, `config/passport.php:31-33` | Access token 60min, refresh 10 years, scopes `lista:read`/`lista:write`; keys via env `PASSPORT_PRIVATE_KEY`/`PASSPORT_PUBLIC_KEY` with `storage/oauth-*.key` fallback |
-| Reverb WebSocket | `config/reverb.php`, `resources/js/bootstrap.js` | Private channel `list.{userId}`, auth in `routes/channels.php:6` |
+| Amazon Alexa | `POST /api/alexa` (`routes/api.php:7-10`) | `VerifyAlexaRequest` + `throttle:alexa`; response envelope `version 1.0` + SSML (`AlexaResponse.php:32-36`) |
+| Amazon cert chain | `SignatureCertChainUrl` fetch via `RequestVerifier` | Cached 24h (`config/alexa.php:40`) |
+| Passport OAuth2 | Guard `api` driver `passport` (`config/auth.php`) | Keys env-first, `storage/oauth-*.key` fallback (`config/passport.php`); tokens 60min/refresh 10y (`AppServiceProvider.php:29-30`) |
+| Reverb websockets | `ListItemMutated` on `PrivateChannel 'list.{userId}'` (`ListItemMutated.php:23-26`) | Owner-only auth (`routes/channels.php:6`) |
 
-### Macro flow: Alexa voice mutation → web realtime reconcile
+### Macro flow: voice multi-item add
 
 ```
-Echo device
-   |  "adiciona dois pacotes de arroz"
-   v
-POST /api/alexa  (Signature | Signature-256 + SignatureCertChainUrl headers)
-   |
-   v
-VerifyAlexaRequest -> RequestVerifier.verify()
-   ordered checks -> VerificationResult (ok | typed reason code)
-   cert URL allowlist -> chain fetch (24h cache) -> leaf SAN echo-api.amazon.com
-   -> pairwise signatures -> anchor in trust store (not self-signed)
-   -> SHA1/SHA256 signature over raw body -> timestamp +/-150s -> applicationId
-   fail: 400 + Log::warning('Alexa request rejected', ['reason' => code])
-   |
-   v
-throttle:alexa  (60/min per sha256 token, 1000/min per IP)
-   |
-   v
-AlexaSkillController.handle()
-   TokenResolver.resolve(accessToken) -> User (Passport guard 'api')
-   hasScopes: lista:read (+lista:write for mutation intents)
-   |
-   v
-IntentDispatcher -> AdicionarItem
-   slot 'item' raw text -> QuantityUnitExtractor
-   -> UpsertItem(source='alexa', originalText, unit)
-   -> ListItemMutated broadcast on private 'list.{userId}'
-   |
-   +--> SSML JSON response -> Echo speaks (pt-BR)
-   |
-   v
-Browser: Laravel Echo on 'list.{userId}' -> List\Index::reconcile() reloads items
+Alexa POST /api/alexa
+   │  Signature/Signature-256 + cert chain URL headers
+   ▼
+VerifyAlexaRequest ──reject──▶ HTTP 400 + Log::warning(reason)
+   │ pass                          (9 reason codes, VerificationResult)
+   ▼
+throttle:alexa (60/min token + 1000/min IP)
+   ▼
+AlexaSkillController
+   ├─ no accessToken ──▶ linkAccount card (401-link flow)
+   ├─ SessionEndedRequest ──▶ shouldEndSession:true
+   ▼
+TokenResolver.resolve (Passport guard 'api')
+   ├─ null ──▶ 401 'Token inválido ou expirado.'
+   ▼
+requiredScopesForIntent (mutation: lista:read+lista:write)
+   ├─ missing ──▶ 403 'Escopo insuficiente.'
+   ▼
+IntentDispatcher.match(intentName)
+   ▼
+AdicionarItem.handle
+   ├─ ItemTextSplitter.split(slot 'item')   # commas / ' e ', dedupe
+   ├─ QuantityUnitExtractor.extract/part   # per part
+   ├─ bulk load existing by candidate keys (product + singular when ends 'S')
+   ├─ new ──▶ UpsertItem(mode:'set', source:'alexa', original_text, unit)
+   ├─ same/null spoken qty ──▶ 'already there' (no clobber)
+   ├─ different spoken qty ──▶ UpsertItem(mode:'set') → 'Atualizei X para N.'
+   ├─ each mutation ──▶ ListItemMutated broadcast
+   ▼
+AlexaResponse.make(SSML pt-BR, shouldEndSession:true)
+```
+
+### Macro flow: web realtime reconcile
+
+```
+Livewire save()/toggle()/delete()
+   ├─ UpsertItem (web: default mode 'merge', no mode arg — Index.php:75-79)
+   ├─ event(ListItemMutated) ──▶ Reverb ──▶ private 'list.{userId}'
+   ▼
+Browser tabs: Echo .listen('ListItemMutated', () => reconcile())
+   └─ reconcile() refills items from DB (Index.php:36-39)
 ```
 
 ## Related documents
 
-- [project_overview.md](project_overview.md) — purpose, consumers, end-to-end flow
-- [domain_rules.md](domain_rules.md) — verification reason codes, parsing rules, intent/scope matrices, rate limits
-- [tech_stack.md](tech_stack.md) — runtime, frameworks, command stack
+- [domain_rules.md](domain_rules.md) — merge/set, splitter and extractor rules in detail
+- [api_contracts.md](api_contracts.md) — endpoints, intents, broadcast payload schema
+- [tech_stack.md](tech_stack.md) — runtime, frameworks, tooling versions

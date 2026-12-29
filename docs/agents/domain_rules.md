@@ -6,118 +6,92 @@
 
 ### Overview
 
-- Concepts: per-user shopping list (`items`), voice-originated free text, product normalization, quantity merge, canonical units, soft-delete trash, Alexa request verification with typed reason codes, trust-store chain anchoring, Passport scopes, dual rate limiting, roles.
-- All rules below are implemented behavior, with the implementing file cited.
+- Domain = per-user shopping list: items with product (uppercase), quantity, unit, `finish` (purchased flag), `source` (web/alexa), `original_text` (voice utterance), soft deletes.
+- Two mutation surfaces (Livewire web, Alexa voice) + realtime fan-out via `ListItemMutated`.
+- Voice pipeline: split → extract pt-BR quantity/unit → upsert → speech → broadcast.
 
-### Alexa request verification — ordered checks, 9 typed reasons
+### Upsert modes (merge vs set)
 
-`app/Services/Alexa/RequestVerifier.php:15-77`, result object `app/Services/Alexa/VerificationResult.php:7-25`, middleware `app/Http/Middleware/VerifyAlexaRequest.php:18-29`
+- `UpsertItem::handle($user, $product, $quantity, $source='web', $originalText=null, $unit=null, $mode='merge')` — `app/Services/Items/UpsertItem.php:14-22`.
+- Mode must be `merge` or `set`, else `InvalidArgumentException` (`UpsertItem.php:23-25`).
+- Product normalized `mb_strtoupper(trim())` (`UpsertItem.php:27`).
+- New item: create with `quantity = max(1, $quantity)` + source/original_text/unit (`UpsertItem.php:35-43`).
+- Existing item:
 
-| # | Check | On failure (reason code) |
-|---|---|---|
-| 1 | `SignatureCertChainUrl` + at least one of `Signature`/`Signature-256` present | `missing_headers` (`RequestVerifier.php:24-26`) |
-| 2 | Cert URL allowlist: https, port 443 (or none), host `s3.amazonaws.com`/`*.s3.amazonaws.com`, path prefix `/echo.api/`, no `..`, no userinfo | `cert_url_invalid` (`:28-30,79-113`) |
-| 3 | Raw body non-empty | `empty_body` (`:34-36`) |
-| 4 | Chain fetch (5s timeout), cached by `sha256(url)` key for `alexa.certificate.cache_ttl_hours` = 24h | `chain_fetch_failed` (`:38-42,115-144`) |
-| 5 | All PEMs parse | `chain_invalid` (`:44-48,149-166`) |
-| 6 | Leaf carries SAN `DNS:echo-api.amazon.com` — **with hyphen**, regex from `alexa.certificate.required_san` | `san_mismatch` (`:50-52,267-283`) |
-| 7 | Every cert time-current + each cert signed by the next (`openssl_x509_verify`) + last cert anchored in a trust store | `chain_invalid` (`:54-56,171-194`) |
-| 8 | `Signature` (SHA1withRSA) or `Signature-256` (SHA256withRSA) verifies over the raw body against the leaf public key — either header alone suffices | `signature_invalid` (`:58-60,285-319`) |
-| 9 | Body is valid JSON | `invalid_payload` (`:62-66`) |
-| 10 | `request.timestamp` within ±150s (`alexa.timestamp_tolerance`) | `timestamp_expired` (`:68-70,321-336`) |
-| 11 | `session.application.applicationId` equals `env('ALEXA_SKILL_ID')` via `hash_equals` | `application_id_mismatch` (`:72-74,338-347`) |
-
-- Trust-store anchoring (NOT last-cert self-signature): the real Amazon chain ends at Amazon Root CA 1, signed by Starfield — the last cert in the downloaded file is never self-signed, so requiring self-signature would reject legitimate requests (`RequestVerifier.php:196-214` rationale block). Anchor check via `openssl_x509_checkpurpose` (`:213`).
-- Trust store resolution order (`resolveTrustStorePath`, `:216-245`): config `alexa.certificate.trust_store` (env `ALEXA_CERT_TRUST_STORE`, not in `.env.example`) → ini `openssl.cafile` → `openssl_get_cert_locations()` `default_cert_file` → `default_cert_dir`. Unreadable/missing → anchor fails.
-- Rejection path: `VerifyAlexaRequest` returns 400 `{"message": "Requisição inválida."}` and logs `Log::warning('Alexa request rejected', ['reason' => <code>])` (`app/Http/Middleware/VerifyAlexaRequest.php:22-26`).
-- Test mini-PKI: `test-trust-store.pem` root CA, `cert_chain.pem` = leaf+intermediate WITHOUT root (mirrors the real chain), `cert_chain_wrong_san.pem` divergent SAN (`echo.api.amazon.com`, with dots); covered by `tests/Feature/Alexa/RequestVerificationTest.php`, helpers `AlexaRequestFactory::useTestTrustStore()`/`fakeCertificateChain()` (`tests/Support/AlexaRequestFactory.php:99-112,168-180`), regeneration commands in `tests/Fixtures/Alexa/README.md`.
-
-### Upsert/merge — same product never duplicates
-
-`app/Services/Items/UpsertItem.php:21-42`
-
-- Product normalized: `mb_strtoupper(trim($product))`.
-- Lookup: `Item::whereProduct()->whereUserId()` — exact normalized match.
-- New item: created with `quantity = max(1, $quantity)`, plus `source`, `original_text`, `unit`.
-- Existing item: quantity **summed** (`$item->quantity + max(1, $quantity)`), never replaced; `source`/`original_text`/`unit` of the first write are kept.
-- Quantity floor: any quantity < 1 becomes 1 (also enforced in `QuantityUnitExtractor::normalizeQuantityValue`, `app/Services/Alexa/QuantityUnitExtractor.php:172-179`).
-- Web edit path (`itemId !== null` in `List\Index::save()`) is the one exception: it replaces quantity and resets `finish=false` (`app/Livewire/List/Index.php:45-73`).
-
-### Quantity/unit extraction from free text — `QuantityUnitExtractor`
-
-`app/Services/Alexa/QuantityUnitExtractor.php:75-126`
-
-Rules, in order:
-
-| Input token | Result |
-|---|---|
-| Written number 1–19 (incl. feminine `uma`, `duas`; both `catorze`/`quatorze`) | quantity = value, next token | (`:14-34,150-152`) |
-| `meio`/`meia` | quantity = 1 | (`:146-148`) |
-| Digits with decimal comma (`2,5`) or dot | parsed, then <1 → 1, else rounded, floor 1 | (`:140-144,172-179`) |
-| Tens 20–100 (`vinte`…`cem`, `cento`) | base value; compound `vinte e dois` = 22 (units ≤ 9 only) | (`:41-52,154-167`) |
-| Unit word right after quantity | canonical unit consumed | (`:97-101`) |
-| Optional `de` connector after quantity/unit | skipped | (`:103-105`) |
-| Nothing left after quantity+unit | product = the unit word itself, quantity = 1, unit = null | (`:109-119`) |
-| No leading quantity | quantity = null, product = original text | (`:88-90`) |
-
-- Tokens normalized via `Str::ascii` + `mb_strtolower` (`:181-184`).
-- 10 canonical units, singular/plural accepted → canonical: `quilo/quilos/kg/kgs → kg`, `pacote`, `caixa`, `litro`, `duzia → dúzia`, `garrafa`, `lata`, `saco`, `bandeja`, `unidade` (`:59-70`).
-
-### Alexa intent matrix
-
-`app/Services/Alexa/IntentDispatcher.php:29-38`, model `resources/skill/interaction-model.json`
-
-| Intent | Slot(s) | Required scopes | Effect |
+| Mode | Quantity | Unit | source/original_text |
 |---|---|---|---|
-| `AdicionarItemIntent` | `item` (AMAZON.SearchQuery) only | read + write | Extract → UpsertItem(source='alexa') → broadcast `updated`; speech `itemAdded`/`itemMerged` |
-| `ListarItensIntent` | none | read | Items ordered `finish asc, id asc`, first 10 spoken, remainder summarized |
-| `RemoverItemIntent` | `item` | read + write | Match normalized product; soft-delete; broadcast `deleted` |
-| `MarcarCompradoIntent` | `item` | read + write | Set `finish=true` (idempotent — already finished → `itemAlreadyPurchased`); broadcast `toggled` |
-| `AMAZON.HelpIntent` | — | read | Help speech, session open |
-| `AMAZON.StopIntent` / `AMAZON.CancelIntent` | — | read | Farewell, `shouldEndSession=true` |
-| `AMAZON.FallbackIntent` / unknown | — | read | Fallback speech + help reprompt |
+| `set` | REPLACES with `max(1, $quantity)` (`L44-48`) | REPLACES; null clears unit | untouched |
+| `merge` (default) | ADDS `max(1, $quantity)` (`L49-53`) | untouched | untouched |
 
-- Missing/empty `item` slot on any slotted intent → reprompt speech, no mutation.
-- Mutation-intent scope list: `TokenResolver::MUTATION_INTENTS` (`app/Services/Alexa/TokenResolver.php:20-24,91-98`).
-- Model constraint: exactly 8 intents, `AdicionarItemIntent` with exactly 1 slot — no `quantidade`/`unidade` slots, no custom slot types; guarded by `tests/Feature/Alexa/InteractionModelTest.php`. Invocation name: `minha lista l. g. f.` (`interaction-model.json:4`, used throughout `Speech.php`).
+- Web UI calls without `mode` → merge (`app/Livewire/List/Index.php:75-79`).
+- Extend: add a mode to the `['merge','set']` whitelist and branch in the `elseif` chain — guarded by `tests/Feature/Services/Items/UpsertItemTest.php`.
 
-### Dual rate limiting
+### Multi-item text splitting (ItemTextSplitter)
 
-`app/Providers/AppServiceProvider.php:32-49`, `config/alexa.php:83-86`
+- `app/Services/Alexa/ItemTextSplitter.php:15-41` — splits spoken text into parts:
+  - `preg_split('/(?<!\d),|,(?!\d)| e /iu', $text)` — commas not adjacent to digits, and ' e ' (case/accent-insensitive) (`L17`).
+  - Trims parts; drops empties and bare 'e' (`L25-27`).
+  - Dedupes by extracted product uppercased, first occurrence wins: `'2 pães e 3 pães'` → `['2 pães']` (`L29-37`).
+- Extend: adjust the regex or the dedupe key — guarded by `tests/Feature/Alexa/ItemTextSplitterTest.php` (8 cases).
 
-- Per token: 60/min keyed `token:sha256(accessToken)` (or `anonymous:ip` when token absent).
-- Per IP: 1000/min keyed `ip:{ip}` (Amazon egress IPs are shared).
-- Overrides via env `ALEXA_RATE_LIMIT_PER_TOKEN`/`ALEXA_RATE_LIMIT_PER_IP` (defaults 60/1000, not listed in `.env.example`).
+### AdicionarItem (multi-add) — `app/Services/Alexa/IntentHandlers/AdicionarItem.php:28-139`
 
-### Passport key resolution
+- Missing/empty slot or empty split → reprompt `shouldEndSession:false` (`L35-43`, `L144-151`).
+- Bulk-loads existing items by candidate keys: product + singular form when product ends in 'S' (`L175-185`).
+- Per part:
 
-`config/passport.php:31-33`
+| Existing? | Spoken quantity | Outcome |
+|---|---|---|
+| No | any | upsert `mode:'set'`, `source:'alexa'`, originalText, unit + broadcast → added (`L80-96`) |
+| Yes | null or equals current | 'already there' — no clobber (`L100-104`) |
+| Yes | different | upsert `mode:'set'` replace + broadcast → 'Atualizei X para N.' (`L106-118`) |
 
-- Keys resolve from env `PASSPORT_PRIVATE_KEY`/`PASSPORT_PUBLIC_KEY` first; env empty → fallback to `storage/oauth-private.key`/`oauth-public.key`.
-- `/oauth/authorize` renders with keys injected purely via `config(['passport.private_key' => ..., 'passport.public_key' => ...])` — proven by `tests/Feature/Oauth/PassportKeyResolutionTest.php`.
-- Key contents are never documented or committed.
+- Canonical response order: added (grouped) → already-there (grouped) → each itemUpdated individually (`L121-138`); `shouldEndSession:true`.
 
-### Web list rules — `List\Index`
+### RemoverItem / MarcarComprado (multi)
 
-`app/Livewire/List/Index.php`
+- `RemoverItem.php:23-84`: hard `delete()` + broadcast `action:'deleted'` (`L56-65`); grouped 'Removi X e Y da lista.' then 'X não estava na lista.' (`L70-78`); `shouldEndSession:true`.
+- `MarcarComprado.php:23-95`: sets `finish=true` + broadcast `action:'toggled'` (`L63-74`); already-purchased items reported individually ('X já estava comprado.', `L87-89`); grouped marked/not-found first (`L77-86`); `shouldEndSession:true`.
+- Lookup in both: exact `whereProduct(mb_strtoupper(trim($part)))` per user (`RemoverItem.php:44-48`).
 
-- Validation: `item` required string, `quantity` required integer min 1 (`:186-192`), pt-BR messages (`:194-201`).
-- `toggle()` flips `finish` and broadcasts `toggled` (`:120-141`).
-- `delete()` soft-deletes and broadcasts `deleted` (`:151-164`); restore via `List\Trash`.
-- `#[On('CLEAR::ALL')]` empties component state; `#[On('CLEAR::SELECTED')]` keeps only unfinished (`:173-184`).
-- `reconcile()` (Echo receive) reloads all items for the user (`:36-39,203-218`).
+### ListarItens (read)
 
-### Auth, scopes, roles
+- `ListarItens.php:18-32`: ONLY pending (`finish=false`), `orderBy('id','asc')`, LIMIT 10; summary counts pending only (`'e mais N itens.'`); `shouldEndSession:false`; empty → 'Sua lista está vazia.' (`Speech.php:161-163`).
 
-- Web: session guard; guest auth routes behind `nocache` middleware (`routes/web.php:10`, `bootstrap/app.php`).
-- Alexa/API: Passport guard `api` (`config/auth.php`); `TokenResolver` resolves `context.System.user.accessToken` → User, synthetic Bearer request when needed (`app/Services/Alexa/TokenResolver.php:41-86`).
-- Token lifetimes: access 60min, refresh 10 years (`app/Providers/AppServiceProvider.php:29-30`).
-- Scopes: `lista:read` "Ler sua lista de compras", `lista:write` "Adicionar, remover e marcar itens da sua lista" (`:24-27`); insufficient → 403 (`AlexaSkillController.php:62-64`).
-- Roles: Spatie `user`/`admin` seeded by `RoleSeeder`; `/users` requires `role:admin` (`routes/web.php:15`).
-- Missing access token → `LinkAccount` card response, session ends (`AlexaSkillController.php:48-50`, `AlexaResponse.php:61-68`).
+### QuantityUnitExtractor (pt-BR parsing)
+
+- `app/Services/Alexa/QuantityUnitExtractor.php`: written-out numbers 1–100 (feminine forms, compounds), digits with decimal comma, 'meio/meia'→1, quantities <1 clamp to 1; 10 canonical units with plurals/abbreviations (kg/kgs etc.); remainder = product name.
+- Guarded by `tests/Feature/Alexa/QuantityUnitExtractorTest.php`.
+
+### Speech and responses
+
+- `app/Services/Alexa/Speech.php` — 'Despensa certa' brand: welcome 'Despensa certa. O que quer adicionar?' (`L7-10`), help 'Você pode dizer: adicione leite, ou adicione pão, batata e ovos. …' (`L17-20`), linkAccount '…para usar a Despensa certa.' (`L32-35`).
+- `AlexaResponse.php`: SSML via `htmlspecialchars`, `version 1.0` envelope; mutations/help/fallback keep session open or close per intent (`L11-36`, `L61-107`).
+
+### Request verification chain
+
+- Ordered checks in `RequestVerifier`, typed reason codes from `VerificationResult` (9 codes: cert_url_invalid, san_mismatch, chain_invalid, signature_invalid, timestamp_expired, application_id_mismatch, missing_headers, empty_body, invalid_payload, chain_fetch_failed).
+- Chain must anchor in a trust store (NOT self-signed); leaf SAN `echo-api.amazon.com`; SHA1withRSA `Signature` / SHA256withRSA `Signature-256` over raw body; timestamp ±150s (`config/alexa.php:27`); applicationId via `hash_equals`.
+- Trust store resolution: `alexa.certificate.trust_store` env → ini `openssl.cafile` → `openssl_get_cert_locations()` → system default (`RequestVerifier::resolveTrustStorePath`).
+
+### Token scopes and rate limits
+
+| Intent class | Required scopes |
+|---|---|
+| Mutations (Adicionar/Remover/Marcar) | `lista:read` + `lista:write` (`TokenResolver.php:91-98`) |
+| Everything else (listar, help, stop, fallback, launch) | `lista:read` |
+
+- Access tokens 60 min, refresh 10 years (`AppServiceProvider.php:29-30`).
+- `throttle:alexa`: 60/min per `sha256(token)` + 1000/min per IP; anonymous falls back to IP key (`AppServiceProvider.php:32-49`, `config/alexa.php:83-86`).
+
+### List lifecycle
+
+- Soft deletes on items (`app/Models/Item.php`, `SoftDeletes`); restore via `app/Livewire/List/Trash.php`.
+- Web `save()` with `itemId` edits in place + `finish=false`; without → `UpsertItem` merge (`app/Livewire/List/Index.php:41-118`).
+- Roles: `user`, `admin` (Spatie, `RoleSeeder`); `/users` requires `role:admin` (`routes/web.php:15`).
 
 ## Related documents
 
-- [api_contracts.md](api_contracts.md) — envelopes and payload shapes for these rules
-- [data_model.md](data_model.md) — items table backing the merge rules
-- [architecture.md](architecture.md) — where each rule lives in the tree
+- [api_contracts.md](api_contracts.md) — envelopes, routes, broadcast payloads
+- [data_model.md](data_model.md) — items schema and migrations
+- [architecture.md](architecture.md) — pipeline diagrams

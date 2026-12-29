@@ -8,60 +8,63 @@
 
 | Service | Purpose |
 |---|---|
-| Alexa (Amazon) | Voice client of the skill "minha lista l. g. f." — signed requests to `POST /api/alexa`; LWA account linking against the Passport client (`routes/api.php:7-10`, `config/alexa.php:57-66`) |
-| Amazon S3 cert chain | `SignatureCertChainUrl` host for Alexa request verification, fetched + cached 24h (`app/Services/Alexa/RequestVerifier.php:115-144`) |
-| System/PHP CA trust store | Chain anchor for Alexa cert verification — `alexa.certificate.trust_store` → `openssl.cafile` → default cert file/dir (`app/Services/Alexa/RequestVerifier.php:196-245`) |
-| Reverb (self-hosted) | WebSocket broadcast of `ListItemMutated` on private `list.{userId}` (`routes/channels.php:6`, `composer dev`) |
+| Amazon Alexa | Voice surface — signed requests to `POST /api/alexa`; cert chain fetched from `SignatureCertChainUrl` (`config/alexa.php:38-44`) |
+| Amazon S3 (echo.api) | Hosts Alexa signing cert chain, fetched by `RequestVerifier` |
+| Laravel Reverb (websocket server) | Realtime push of `ListItemMutated` on private `list.{userId}`; `composer dev` runs `reverb:start` |
+| Database (SQLite default) | Items, users, roles, Passport tokens, queue jobs (`QUEUE_CONNECTION=database`) |
 
-### Internal libraries (composer require)
+### Internal libraries
 
-| Package | Role |
-|---|---|
-| laravel/framework ^12.0 | Core framework |
-| laravel/passport ^13.15 | OAuth2 server — Alexa account linking, `api` guard, connected-devices screen, `/oauth/*` endpoints |
-| laravel/reverb ^1.15 | WebSocket server for realtime list sync |
-| laravel/tinker ^2.10.1 | REPL |
-| livewire/livewire ^3.0.0 | Reactive web UI components |
-| silviolleite/laravelpwa ^2.0 | PWA support (`config/laravelpwa.php`) |
-| spatie/laravel-permission ^6.24 | Roles `user`/`admin`, `role:admin` middleware |
-| tallstackui/tallstackui ^2.9.0 | UI components, `Interactions` trait for dialogs |
+No private/first-party packages — single `tallstackui/starter-kit` project (forked starter, `composer.json` name). All logic lives in `app/`.
 
-### JavaScript runtime (package.json)
+### PHP dependencies (`composer.json` require)
 
-| Package | Role |
-|---|---|
-| laravel-echo ^2.6.3 | Broadcast client — listens on `list.{userId}`, triggers `reconcile()` |
-| pusher-js ^8.6.0 | Echo transport for Reverb |
-| tailwindcss / @tailwindcss/vite / @tailwindcss/forms ^4.x | Styling |
-| axios ^1.7.4 | HTTP client |
-| laravel-vite-plugin ^1.0 | Vite integration |
-| concurrently ^9.0.1 | `composer dev` parallel processes |
-| vite ^6.2 | Asset build |
+| Package | Version | Role |
+|---|---|---|
+| `laravel/framework` | ^12.0 | Application framework |
+| `laravel/passport` | ^13.15 | OAuth2 server — Alexa account linking, `api` guard |
+| `laravel/reverb` | ^1.15 | Websocket broadcasting |
+| `laravel/tinker` | ^2.10.1 | REPL |
+| `livewire/livewire` | ^3.0.0 | Reactive web components |
+| `silviolleite/laravelpwa` | ^2.0 | PWA manifest/service worker |
+| `spatie/laravel-permission` | ^6.24 | Roles `user`/`admin`, `role:admin` middleware |
+| `tallstackui/tallstackui` | ^2.9.0 | UI component library (dialogs, interactions) |
 
-### Dev dependencies (composer require-dev)
+### PHP dev dependencies (`composer.json` require-dev)
 
-| Package | Role |
-|---|---|
-| larastan/larastan ^3.1 | PHPStan level 5 on `app/` (`phpstan.neon`) |
-| laravel/pint ^1.21 | PSR-12 formatter (`pint.json`) |
-| pestphp/pest ^3.7 + pest-plugin-laravel ^3.1 | Test runner (`./vendor/bin/pest --parallel`) |
-| mockery/mockery ^1.6 | Test mocks |
-| fakerphp/faker ^1.23 | Test/factory data |
-| laravel/breeze ^2.3 | Auth scaffolding (`app/Http/Controllers/Auth`, `routes/auth.php`) |
-| laravel/sail ^1.41 | Docker dev environment (`docker-compose.yml`, `sail-8.3/app`) |
-| laravel/pail ^1.2.2 | Log tail in `composer dev` |
-| barryvdh/laravel-debugbar ^3.15 | Dev debug bar |
-| laradumps/laradumps ^4.0 | Dev dumping |
-| nunomaduro/collision ^8.6 | Error reporting |
+| Package | Version | Role |
+|---|---|---|
+| `barryvdh/laravel-debugbar` | ^3.15 | Dev debugbar |
+| `fakerphp/faker` | ^1.23 | Test data |
+| `laradumps/laradumps` | ^4.0 | Dev dumping |
+| `larastan/larastan` | ^3.1 | Static analysis (level 5 on `app/`, `phpstan.neon`) |
+| `laravel/breeze` | ^2.3 | Auth scaffolding |
+| `laravel/pail` | ^1.2.2 | Log tailing (in `composer dev`) |
+| `laravel/pint` | ^1.21 | Formatter (PSR-12, `pint.json`) |
+| `laravel/sail` | ^1.41 | Docker dev env |
+| `mockery/mockery` | ^1.6 | Test doubles |
+| `nunomaduro/collision` | ^8.6 | Error reporting |
+| `pestphp/pest` + `pest-plugin-laravel` | ^3.7 / ^3.1 | Test runner |
+
+### npm dependencies (`package.json`)
+
+| Package | Version | Role |
+|---|---|---|
+| `tailwindcss` + `@tailwindcss/vite` + `@tailwindcss/forms` | ^4.0.7 | CSS framework |
+| `laravel-echo` | ^2.6.3 | Websocket client (`reconcile()` on `ListItemMutated`) |
+| `pusher-js` | ^8.6.0 | Echo transport for Reverb |
+| `vite` + `laravel-vite-plugin` | ^6.2 / ^1.0 | Asset build (`npm run build`) |
+| `axios` | ^1.7.4 | HTTP client |
+| `concurrently` | ^9.0.1 | Runs `composer dev` services together |
 
 ### Shared infrastructure
 
-- **Queue**: `QUEUE_CONNECTION=database` (jobs migration `0001_01_01_000002`); `composer dev` runs `queue:listen --tries=1`.
-- **Broadcast**: Reverb WebSocket; Reverb + Vite env vars (`REVERB_*`, `VITE_REVERB_*`) wired in `.env.example` and `resources/js/bootstrap.js`.
-- **Cache**: `CACHE_STORE=file` default; holds Alexa cert chains and rate-limit counters.
+- Queue: `database` driver; `composer dev` runs `queue:listen --tries=1` — no explicit retry/DLQ configuration.
+- Broadcasting: Reverb (`BROADCAST_CONNECTION=reverb`, `REVERB_*` env).
+- Observability: `Log::info/warning/error` in `AlexaSkillController` + `TokenResolver` (masked tokens); `laravel/pail` for tailing. No metrics/APM integration found.
 
 ## Related documents
 
-- [tech_stack.md](tech_stack.md) — versions, commands, lint setup
-- [architecture.md](architecture.md) — how these packages compose the runtime
-- [data_model.md](data_model.md) — Passport tables and key storage
+- [tech_stack.md](tech_stack.md) — how these are wired into commands and tests
+- [architecture.md](architecture.md) — integration points in the request flow
+- [api_contracts.md](api_contracts.md) — what each integration exchanges

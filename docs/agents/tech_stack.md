@@ -6,66 +6,46 @@
 
 ### Runtime and language
 
-- **Language**: PHP ^8.2 (`composer.json:19`; Sail image `sail-8.3/app` per `docker-compose.yml`); JS/ESM frontend via npm (`package.json:3`)
-- **Framework**: Laravel 12 (`laravel/framework` ^12.0) + Livewire 3 (^3.0.0) + TallStackUI 2 (^2.9.0) — README badges still say Laravel ^10/PHP ^8.1 (stale)
-
-| Component | Version | Evidence |
-|---|---|---|
-| PHP | ^8.2 | `composer.json:19` |
-| Laravel | ^12.0 | `composer.json` require |
-| Livewire | ^3.0.0 | `composer.json` require |
-| TallStackUI | ^2.9.0 | `composer.json` require |
-| Passport | ^13.15 | `composer.json` require |
-| Asset build | Vite 6 (^6.2), Node via npm | `package.json`, `vite.config.js` |
-| Package managers | Composer (PHP) + npm (JS) | `composer.json`, `package.json` |
-| Dev DB | SQLite default (`database/database.sqlite`) | `docker-compose.yml`, `.env.example` DB_CONNECTION |
-| Dev runtime | Laravel Sail (`sail-8.3/app`), ports 80 + 5173 | `docker-compose.yml` |
-
-### Tests
-
-| Tool | Role | Version |
-|---|---|---|
-| Pest | Runner | ^3.7 (`composer.json` require-dev) |
-| pest-plugin-laravel | Laravel integration | ^3.1 |
-| Mockery | Mocks | ^1.6 |
-| expect() | Assertions | `tests/Pest.php` (extends `Tests\TestCase`, RefreshDatabase for Feature/) |
-| Coverage | None found | no coverage tool configured |
-
-Test layout: `tests/Feature/{Alexa,Auth,Broadcast,Events,Livewire,Oauth}`, `tests/Unit`. Alexa suite (10 files) includes rewritten `RequestVerificationTest.php` (trust-store-anchored chain), `RateLimitTest.php`, `TokenMaskingTest.php`, `InteractionModelTest.php`; Auth includes `OfflineLayoutTest.php`; Oauth includes `PassportKeyResolutionTest.php` (keys via config only). Fixtures: `tests/Fixtures/Alexa/` mini-PKI (root CA `test-trust-store.pem`, `cert_chain.pem`, `cert_chain_wrong_san.pem`, `private.pem`, regeneration commands in `README.md`); request factory `tests/Support/AlexaRequestFactory.php` (SHA1/SHA256 signing, `useTestTrustStore()`, `fakeCertificateChain()`).
+- **Language**: PHP ^8.2 (`composer.json` require; Sail image `sail-8.3/app` via `docker-compose.yml`)
+- **Framework**: Laravel 12 (`laravel/framework` ^12.0) + Livewire 3 (`livewire/livewire` ^3.0.0) + TallStackUI 2 (`tallstackui/tallstackui` ^2.9.0)
+- Runtime: PHP >= 8.2 via `artisan serve` or Docker Sail; Node/Vite (`vite` ^6.2) for assets
+- Package managers: Composer + npm
+- Frontend CSS: Tailwind CSS 4 (`tailwindcss` + `@tailwindcss/vite` ^4.0.7, `package.json`)
 
 ### Commands
 
 | Command | Purpose |
 |---|---|
-| `npm run build` | Build frontend assets (`vite build`, `package.json:5`) |
-| `./vendor/bin/pest --parallel` | Run test suite (`composer.json:80` scripts.test) |
-| `./vendor/bin/pint` | Format code (`composer.json:78` scripts.format) |
-| `./vendor/bin/phpstan analyse` | Static analysis, Larastan level 5 on `app/` (`composer.json:79`, `phpstan.neon`) |
-| `composer ci` | CI gate: Pint test-mode + PHPStan + Pest (`composer.json:81-86`) |
-| `composer dev` | Concurrent: `artisan serve`, `queue:listen --tries=1`, `pail`, `npm run dev`, `reverb:start` (`composer.json:74-77`) |
+| `npm run build` | Build frontend assets (`package.json` scripts.build → `vite build`) |
+| `composer dev` | Concurrent: `artisan serve`, `queue:listen --tries=1`, `pail`, Vite, `reverb:start` (`composer.json` scripts.dev) |
+| `./vendor/bin/pest --parallel` | Test suite (`composer.json` scripts.test) |
+| `./vendor/bin/pint` | Format (`composer.json` scripts.format) |
+| `./vendor/bin/phpstan analyse` | Static analysis, Larastan level 5 on `app/` (`phpstan.neon`) |
+| `composer ci` | CI gate: Pint test-mode + PHPStan + Pest (`composer.json` scripts.ci) |
 
-### Lint and static analysis
+### Tests
 
-| Tool | Enforcement |
-|---|---|
-| Laravel Pint | PSR-12 preset (`pint.json`) |
-| Larastan/PHPStan | Level 5, paths `app/` (`phpstan.neon`) |
-| EditorConfig | `.editorconfig` |
-| Pre-commit hooks / ESLint / Prettier | None — no hook or JS linter config exists |
+| Concern | Tool | Version |
+|---|---|---|
+| Runner | Pest + pest-plugin-laravel | ^3.7 / ^3.1 (`composer.json`) |
+| Suites | `phpunit.xml` Unit + Feature; APP_ENV=testing, CACHE_STORE=array, QUEUE_CONNECTION=sync, SESSION_DRIVER=array | `phpunit.xml` |
+| Mocks | Mockery ^1.6; `Event::fake`, `Log::spy`, `Passport::actingAs` | `composer.json`, tests |
+| Coverage | None found (no CI workflow files, `.github/` absent) | — |
+| Layout | `tests/Feature/{Alexa,Auth,Broadcast,Events,Livewire,Services/Items,Oauth}`, `tests/Unit`, `tests/Fixtures/Alexa` (mini-PKI), `tests/Support/AlexaRequestFactory.php` | directory tree |
 
 ### External integrations
 
 | System | Client wiring |
 |---|---|
-| Reverb WebSocket | `laravel/reverb` ^1.15 server; client `laravel-echo` ^2.6.3 + `pusher-js` ^8.6.0 (`resources/js/bootstrap.js`) |
-| Alexa skill | `POST /api/alexa` (`routes/api.php:7`); interaction model `resources/skill/interaction-model.json` |
-| Passport OAuth2 | `laravel/passport` ^13.15, guard `api` (`config/auth.php`); keys via env `PASSPORT_PRIVATE_KEY`/`PASSPORT_PUBLIC_KEY` (`config/passport.php:31-33`) |
-| Spatie roles | `spatie/laravel-permission` ^6.24, `user`/`admin` (`database/seeders/RoleSeeder.php`) |
-| PWA | `silviolleite/laravelpwa` ^2.0 (`config/laravelpwa.php`) |
-| Frontend styling | Tailwind CSS 4 (`tailwindcss`/`@tailwindcss/vite`/`@tailwindcss/forms` ^4.x, `package.json`) |
+| Alexa skill endpoint | `POST /api/alexa` → `AlexaSkillController` with `VerifyAlexaRequest` + `throttle:alexa` (`routes/api.php:7-10`) |
+| Amazon cert chain | `SignatureCertChainUrl` fetched by `RequestVerifier`, cached `alexa.certificate.cache_ttl_hours` 24h (`config/alexa.php:38-44`) |
+| Passport OAuth2 | Guard `api` driver `passport` (`config/auth.php`); keys env-first then `storage/oauth-*.key` (`config/passport.php`) |
+| Reverb websockets | `BROADCAST_CONNECTION=reverb`, `REVERB_*` env; `composer dev` runs `reverb:start` |
+| PWA | `silviolleite/laravelpwa` ^2.0 (`composer.json`) |
+| Roles/permissions | `spatie/laravel-permission` ^6.24; roles `user`/`admin` seeded by `RoleSeeder` |
 
 ## Related documents
 
 - [dependencies.md](dependencies.md) — full PHP/npm dependency index
-- [coding_guidelines.md](coding_guidelines.md) — style rules and enforcement
-- [architecture.md](architecture.md) — how the pieces connect
+- [architecture.md](architecture.md) — how the layers fit together
+- [api_contracts.md](api_contracts.md) — endpoints and message envelopes
