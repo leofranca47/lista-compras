@@ -88,3 +88,84 @@ it('keeps items isolated per user for the same normalized product', function () 
         ->and(Item::whereUserId($owner->id)->count())->toBe(1)
         ->and(Item::whereUserId($other->id)->count())->toBe(1);
 });
+
+it('replaces quantity and unit when mode is set while preserving original metadata', function () {
+    $user = User::factory()->create();
+
+    $existing = Item::create([
+        'product' => 'ARROZ',
+        'quantity' => 1,
+        'user_id' => $user->id,
+        'finish' => false,
+        'source' => 'web',
+        'original_text' => 'arroz original',
+        'unit' => null,
+    ]);
+
+    $result = app(UpsertItem::class)->handle(
+        user: $user,
+        product: 'arroz',
+        quantity: 2,
+        source: 'alexa',
+        originalText: 'arroz falado',
+        unit: 'kg',
+        mode: 'set',
+    );
+
+    $item = $result['item'];
+
+    expect($result['isNew'])->toBeFalse()
+        ->and($item->id)->toBe($existing->id)
+        ->and($item->quantity)->toBe(2)
+        ->and($item->unit)->toBe('kg')
+        ->and($item->source)->toBe('web')
+        ->and($item->original_text)->toBe('arroz original');
+});
+
+it('clears unit when mode is set with a null unit', function () {
+    $user = User::factory()->create();
+
+    $existing = Item::create([
+        'product' => 'ARROZ',
+        'quantity' => 3,
+        'user_id' => $user->id,
+        'finish' => false,
+        'source' => 'web',
+        'original_text' => 'arroz original',
+        'unit' => 'kg',
+    ]);
+
+    $result = app(UpsertItem::class)->handle(
+        user: $user,
+        product: 'arroz',
+        quantity: 1,
+        unit: null,
+        mode: 'set',
+    );
+
+    $item = $result['item'];
+
+    expect($item->id)->toBe($existing->id)
+        ->and($item->quantity)->toBe(1)
+        ->and($item->unit)->toBeNull()
+        ->and($item->source)->toBe('web')
+        ->and($item->original_text)->toBe('arroz original');
+});
+
+it('rejects an invalid upsert mode', function () {
+    $user = User::factory()->create();
+
+    expect(fn () => app(UpsertItem::class)->handle(
+        user: $user,
+        product: 'arroz',
+        quantity: 1,
+        mode: 'replace',
+    ))->toThrow(InvalidArgumentException::class);
+});
+
+it('rejects an invalid mode through __invoke', function () {
+    $user = User::factory()->create();
+
+    expect(fn () => app(UpsertItem::class)($user, 'arroz', 1, mode: 'replace'))
+        ->toThrow(InvalidArgumentException::class);
+});

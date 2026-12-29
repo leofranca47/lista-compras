@@ -4,6 +4,7 @@ namespace App\Services\Items;
 
 use App\Models\Item;
 use App\Models\User;
+use InvalidArgumentException;
 
 class UpsertItem
 {
@@ -17,7 +18,12 @@ class UpsertItem
         string $source = 'web',
         ?string $originalText = null,
         ?string $unit = null,
+        string $mode = 'merge',
     ): array {
+        if (! in_array($mode, ['merge', 'set'], true)) {
+            throw new InvalidArgumentException("Invalid upsert mode: {$mode}");
+        }
+
         $normalizedProduct = mb_strtoupper(trim($product));
 
         $item = Item::whereProduct($normalizedProduct)
@@ -33,6 +39,11 @@ class UpsertItem
                 'user_id' => $user->id,
                 'source' => $source,
                 'original_text' => $originalText,
+                'unit' => $unit,
+            ]);
+        } elseif ($mode === 'set') {
+            $item->update([
+                'quantity' => max(1, $quantity),
                 'unit' => $unit,
             ]);
         } else {
@@ -57,7 +68,8 @@ class UpsertItem
         string $source = 'web',
         ?string $originalText = null,
         ?string $unit = null,
+        string $mode = 'merge',
     ): array {
-        return $this->handle($user, $product, $quantity, $source, $originalText, $unit);
+        return $this->handle($user, $product, $quantity, $source, $originalText, $unit, $mode);
     }
 }
