@@ -23,12 +23,38 @@ function listItemFor(User $user, string $product, int $quantity = 1, bool $finis
     ]);
 }
 
-it('lists at most 10 items with quantities and summarizes the remaining ones', function () {
+function listSpeechText($response): string
+{
+    return html_entity_decode(strip_tags((string) $response->json('response.outputSpeech.ssml')), ENT_QUOTES | ENT_XML1, 'UTF-8');
+}
+
+it('lists only pending items and omits purchased ones', function () {
     $user = User::factory()->create();
     Passport::actingAs($user, ['lista:read']);
 
-    for ($i = 1; $i <= 13; $i++) {
-        listItemFor($user, sprintf('ITEM%02d', $i), $i);
+    listItemFor($user, 'LEITE', 1, false);
+    listItemFor($user, 'PÃO', 1, true);
+
+    $payload = AlexaRequestFactory::intentPayload('ListarItensIntent');
+
+    $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
+
+    $response->assertOk()
+        ->assertJsonPath('version', '1.0')
+        ->assertJsonPath('response.shouldEndSession', false);
+
+    $speech = listSpeechText($response);
+
+    expect($speech)->toContain('Leite')
+        ->and($speech)->not->toContain('Pão');
+});
+
+it('lists at most 10 pending items with quantities and summarizes the remaining pending ones', function () {
+    $user = User::factory()->create();
+    Passport::actingAs($user, ['lista:read']);
+
+    for ($i = 1; $i <= 12; $i++) {
+        listItemFor($user, sprintf('ITEM%02d', $i), $i, false);
     }
 
     $payload = AlexaRequestFactory::intentPayload('ListarItensIntent');
@@ -39,94 +65,108 @@ it('lists at most 10 items with quantities and summarizes the remaining ones', f
         ->assertJsonPath('version', '1.0')
         ->assertJsonPath('response.shouldEndSession', false);
 
-    $speech = (string) $response->json('response.outputSpeech.ssml');
+    $speech = listSpeechText($response);
 
-    expect($speech)->toContain('e mais 3 itens');
+    expect($speech)->toContain('e mais 2 itens');
 
     for ($i = 1; $i <= 10; $i++) {
         expect($speech)->toContain(sprintf('Item%02d', $i));
     }
 
     expect($speech)->not->toContain('Item11')
-        ->and($speech)->not->toContain('Item12')
-        ->and($speech)->not->toContain('Item13');
+        ->and($speech)->not->toContain('Item12');
 });
 
-it('orders items by finish asc and id asc', function () {
+it('does not summarize purchased items in the remaining count', function () {
     $user = User::factory()->create();
     Passport::actingAs($user, ['lista:read']);
 
-    listItemFor($user, 'COMPRADO PRIMEIRO', 1, true);
-    listItemFor($user, 'PENDENTE PRIMEIRO', 2, false);
-    listItemFor($user, 'PENDENTE SEGUNDO', 3, false);
-    listItemFor($user, 'COMPRADO SEGUNDO', 4, true);
+    for ($i = 1; $i <= 10; $i++) {
+        listItemFor($user, sprintf('PENDENTE%02d', $i), 1, false);
+    }
+
+    for ($i = 1; $i <= 5; $i++) {
+        listItemFor($user, sprintf('CONCLUIDO%02d', $i), 1, true);
+    }
 
     $payload = AlexaRequestFactory::intentPayload('ListarItensIntent');
 
     $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
 
-    $response->assertOk();
-    $speech = (string) $response->json('response.outputSpeech.ssml');
+    $response->assertOk()
+        ->assertJsonPath('response.shouldEndSession', false);
 
-    expect($speech)->toContain('Pendente primeiro')
-        ->and($speech)->toContain('Pendente segundo')
-        ->and($speech)->toContain('Comprado primeiro')
-        ->and($speech)->toContain('Comprado segundo')
-        ->and(strpos($speech, 'Pendente primeiro'))->toBeLessThan(strpos($speech, 'Pendente segundo'))
-        ->and(strpos($speech, 'Pendente segundo'))->toBeLessThan(strpos($speech, 'Comprado primeiro'))
-        ->and(strpos($speech, 'Comprado primeiro'))->toBeLessThan(strpos($speech, 'Comprado segundo'));
+    $speech = listSpeechText($response);
+
+    expect($speech)->not->toContain('e mais');
+
+    for ($i = 1; $i <= 10; $i++) {
+        expect($speech)->toContain(sprintf('Pendente%02d', $i));
+    }
+
+    for ($i = 1; $i <= 5; $i++) {
+        expect($speech)->not->toContain(sprintf('Concluido%02d', $i));
+    }
 });
 
-it('mentions all items without a summary when there are 10 or fewer', function () {
+it('orders pending items by id asc and mentions quantities', function () {
     $user = User::factory()->create();
     Passport::actingAs($user, ['lista:read']);
 
-    listItemFor($user, 'ARROZ', 2);
-    listItemFor($user, 'FEIJAO', 1);
+    listItemFor($user, 'ARROZ', 2, false);
+    listItemFor($user, 'FEIJAO', 1, false);
 
     $payload = AlexaRequestFactory::intentPayload('ListarItensIntent');
 
     $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
 
-    $response->assertOk();
-    $speech = (string) $response->json('response.outputSpeech.ssml');
+    $response->assertOk()
+        ->assertJsonPath('response.shouldEndSession', false);
+
+    $speech = listSpeechText($response);
 
     expect($speech)->toContain('2 Arroz')
         ->and($speech)->toContain('Feijao')
-        ->and($speech)->not->toContain('e mais');
+        ->and($speech)->not->toContain('e mais')
+        ->and(strpos($speech, 'Arroz'))->toBeLessThan(strpos($speech, 'Feijao'));
 });
 
-it('lists only active items belonging to the token owner', function () {
+it('lists only pending items belonging to the token owner', function () {
     $owner = User::factory()->create();
     $other = User::factory()->create();
     Passport::actingAs($owner, ['lista:read']);
 
-    listItemFor($owner, 'ARROZ', 2);
-    $deleted = listItemFor($owner, 'ARROZ DELETADO', 3);
+    listItemFor($owner, 'ARROZ', 2, false);
+    $deleted = listItemFor($owner, 'ARROZ DELETADO', 3, false);
     $deleted->delete();
-    listItemFor($other, 'ITEM DE OUTRO', 4);
+    listItemFor($other, 'ITEM DE OUTRO', 4, false);
 
     $payload = AlexaRequestFactory::intentPayload('ListarItensIntent');
 
     $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
 
-    $response->assertOk();
-    $speech = (string) $response->json('response.outputSpeech.ssml');
+    $response->assertOk()
+        ->assertJsonPath('response.shouldEndSession', false);
+
+    $speech = listSpeechText($response);
 
     expect($speech)->toContain('Arroz')
         ->and($speech)->not->toContain('Arroz deletado')
         ->and($speech)->not->toContain('Item de outro');
 });
 
-it('responds that the list is empty when there are no active items', function () {
+it('responds that the list is empty when there are no pending items', function () {
     $user = User::factory()->create();
     Passport::actingAs($user, ['lista:read']);
+
+    listItemFor($user, 'PÃO', 1, true);
 
     $payload = AlexaRequestFactory::intentPayload('ListarItensIntent');
 
     $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
 
-    $response->assertOk();
+    $response->assertOk()
+        ->assertJsonPath('response.shouldEndSession', false);
 
-    expect((string) $response->json('response.outputSpeech.ssml'))->toContain('vazia');
+    expect(listSpeechText($response))->toBe('Sua lista está vazia.');
 });

@@ -6,10 +6,16 @@ use App\Events\ListItemMutated;
 use App\Models\Item;
 use App\Models\User;
 use App\Services\Alexa\AlexaResponse;
+use App\Services\Alexa\ItemTextSplitter;
 use App\Services\Alexa\Speech;
 
 class MarcarComprado
 {
+    public function __construct(
+        private readonly ItemTextSplitter $splitter,
+    ) {
+    }
+
     /**
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
@@ -19,50 +25,84 @@ class MarcarComprado
         $slots = data_get($payload, 'request.intent.slots', []);
         $slots = is_array($slots) ? $slots : [];
 
-        $itemName = $this->slotValue($slots, 'item');
+        $itemText = $this->slotValue($slots, 'item');
 
-        if ($itemName === null) {
-            return AlexaResponse::make(
-                text: Speech::missingItemToMark(),
-                shouldEndSession: false,
-                reprompt: Speech::missingItemToMark(),
-            );
+        if ($itemText === null) {
+            return $this->missingItemResponse();
         }
 
-        $normalized = mb_strtoupper(trim($itemName));
+        $parts = $this->splitter->split($itemText);
 
-        $item = Item::whereUserId($user->id)
-            ->whereProduct($normalized)
-            ->first();
-
-        if ($item === null) {
-            return AlexaResponse::make(
-                text: Speech::itemNotFound($itemName),
-                shouldEndSession: false,
-            );
+        if ($parts === []) {
+            return $this->missingItemResponse();
         }
 
-        if ((bool) $item->finish) {
-            return AlexaResponse::make(
-                text: Speech::itemAlreadyPurchased($item->product),
-                shouldEndSession: false,
-            );
+        $marked = [];
+        $notFound = [];
+        $alreadyPurchased = [];
+
+        foreach ($parts as $part) {
+            $normalized = mb_strtoupper(trim($part));
+
+            $item = Item::whereUserId($user->id)
+                ->whereProduct($normalized)
+                ->first();
+
+            if ($item === null) {
+                $notFound[] = $part;
+
+                continue;
+            }
+
+            if ((bool) $item->finish) {
+                $alreadyPurchased[] = $item->product;
+
+                continue;
+            }
+
+            $item->update(['finish' => true]);
+
+            event(new ListItemMutated(
+                id: $item->id,
+                product: $item->product,
+                quantity: $item->quantity,
+                finish: (bool) $item->finish,
+                action: 'toggled',
+                userId: $user->id,
+            ));
+
+            $marked[] = $item->product;
         }
 
-        $item->update(['finish' => true]);
+        $sentences = [];
 
-        event(new ListItemMutated(
-            id: $item->id,
-            product: $item->product,
-            quantity: $item->quantity,
-            finish: (bool) $item->finish,
-            action: 'toggled',
-            userId: $user->id,
-        ));
+        if ($marked !== []) {
+            $sentences[] = Speech::markedList($marked);
+        }
+
+        if ($notFound !== []) {
+            $sentences[] = Speech::notFoundList($notFound);
+        }
+
+        foreach ($alreadyPurchased as $product) {
+            $sentences[] = Speech::itemAlreadyPurchased($product);
+        }
 
         return AlexaResponse::make(
-            text: Speech::itemMarkedAsPurchased($item->product),
+            text: implode(' ', $sentences),
+            shouldEndSession: true,
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function missingItemResponse(): array
+    {
+        return AlexaResponse::make(
+            text: Speech::missingItemToMark(),
             shouldEndSession: false,
+            reprompt: Speech::missingItemToMark(),
         );
     }
 

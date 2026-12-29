@@ -17,14 +17,13 @@ class ListarItens
      */
     public function handle(array $payload, User $user): array
     {
-        $items = Item::whereUserId($user->id)
-            ->orderBy('finish', 'asc')
-            ->orderBy('id', 'asc')
-            ->get();
+        $query = Item::whereUserId($user->id)
+            ->where('finish', false)
+            ->orderBy('id', 'asc');
 
-        $total = $items->count();
-        $visible = $items->take(self::LIMIT);
-        $remaining = max(0, $total - $visible->count());
+        $total = (clone $query)->count();
+        $visible = $query->take(self::LIMIT)->get();
+        $remaining = max(0, $total - self::LIMIT);
 
         return AlexaResponse::make(
             text: Speech::listItems($visible, $remaining),

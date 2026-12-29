@@ -27,26 +27,34 @@ function removeItemFor(User $user, string $product, int $quantity = 1): Item
     ]);
 }
 
-it('soft deletes an active item belonging to the token owner, broadcasts deleted and confirms by voice', function () {
+function removeSpeechText($response): string
+{
+    return html_entity_decode(strip_tags((string) $response->json('response.outputSpeech.ssml')), ENT_QUOTES | ENT_XML1, 'UTF-8');
+}
+
+function removeItemPayload(string $text): array
+{
+    return AlexaRequestFactory::intentPayload('RemoverItemIntent', [
+        'item' => AlexaRequestFactory::slot('item', $text),
+    ]);
+}
+
+it('soft deletes an active item, broadcasts deleted and confirms by voice ending the session', function () {
     $owner = User::factory()->create();
     $other = User::factory()->create();
     Passport::actingAs($owner, ['lista:read', 'lista:write']);
 
-    $item = removeItemFor($owner, 'ARROZ', 2);
+    $item = removeItemFor($owner, 'LEITE', 2);
 
-    $payload = AlexaRequestFactory::intentPayload('RemoverItemIntent', [
-        'item' => AlexaRequestFactory::slot('item', 'arroz'),
-    ]);
+    $payload = removeItemPayload('leite');
 
     $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
 
     $response->assertOk()
         ->assertJsonPath('version', '1.0')
-        ->assertJsonPath('response.shouldEndSession', false);
+        ->assertJsonPath('response.shouldEndSession', true);
 
-    expect((string) $response->json('response.outputSpeech.ssml'))
-        ->toContain('Removi')
-        ->toContain('arroz');
+    expect(removeSpeechText($response))->toBe('Removi leite da lista.');
 
     $item->refresh();
 
@@ -60,7 +68,7 @@ it('soft deletes an active item belonging to the token owner, broadcasts deleted
         $channel = $event->broadcastOn();
 
         return $event->id === $item->id
-            && $event->product === 'ARROZ'
+            && $event->product === 'LEITE'
             && $event->quantity === 2
             && $event->finish === false
             && $event->action === 'deleted'
@@ -76,23 +84,85 @@ it('responds not found without mutating when the item does not exist', function 
     $other = User::factory()->create();
     Passport::actingAs($owner, ['lista:read', 'lista:write']);
 
-    removeItemFor($other, 'ARROZ', 3);
+    removeItemFor($other, 'LEITE', 3);
 
-    $payload = AlexaRequestFactory::intentPayload('RemoverItemIntent', [
-        'item' => AlexaRequestFactory::slot('item', 'arroz'),
-    ]);
+    $payload = removeItemPayload('leite');
 
     $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
 
     $response->assertOk()
-        ->assertJsonPath('response.shouldEndSession', false);
+        ->assertJsonPath('response.shouldEndSession', true);
 
-    expect((string) $response->json('response.outputSpeech.ssml'))
-        ->toContain('Arroz não estava na lista')
+    expect(removeSpeechText($response))->toBe('Leite não estava na lista.')
         ->and(Item::whereUserId($owner->id)->count())->toBe(0)
         ->and(Item::whereUserId($other->id)->count())->toBe(1);
 
     Event::assertNotDispatched(ListItemMutated::class);
+});
+
+it('removes multiple items in a single command in canonical order', function () {
+    $owner = User::factory()->create();
+    Passport::actingAs($owner, ['lista:read', 'lista:write']);
+
+    $bread = removeItemFor($owner, 'PÃO', 1);
+    $milk = removeItemFor($owner, 'LEITE', 2);
+
+    $payload = removeItemPayload('pão e leite');
+
+    $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
+
+    $response->assertOk()
+        ->assertJsonPath('response.shouldEndSession', true);
+
+    expect(removeSpeechText($response))->toBe('Removi pão e leite da lista.');
+
+    expect($bread->refresh()->trashed())->toBeTrue()
+        ->and($milk->refresh()->trashed())->toBeTrue()
+        ->and(Item::whereUserId($owner->id)->count())->toBe(0);
+
+    Event::assertDispatchedTimes(ListItemMutated::class, 2);
+    Event::assertDispatched(ListItemMutated::class, fn (ListItemMutated $event) => $event->id === $bread->id
+        && $event->action === 'deleted'
+        && $event->userId === $owner->id);
+    Event::assertDispatched(ListItemMutated::class, fn (ListItemMutated $event) => $event->id === $milk->id
+        && $event->action === 'deleted'
+        && $event->userId === $owner->id);
+});
+
+it('groups missing items without mutating anything', function () {
+    $owner = User::factory()->create();
+    Passport::actingAs($owner, ['lista:read', 'lista:write']);
+
+    $payload = removeItemPayload('arroz e leite');
+
+    $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
+
+    $response->assertOk()
+        ->assertJsonPath('response.shouldEndSession', true);
+
+    expect(removeSpeechText($response))->toBe('Arroz e leite não estavam na lista.')
+        ->and(Item::whereUserId($owner->id)->count())->toBe(0);
+
+    Event::assertNotDispatched(ListItemMutated::class);
+});
+
+it('reports removed items first and missing items grouped', function () {
+    $owner = User::factory()->create();
+    Passport::actingAs($owner, ['lista:read', 'lista:write']);
+
+    $bread = removeItemFor($owner, 'PÃO', 1);
+
+    $payload = removeItemPayload('pão, arroz e leite');
+
+    $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
+
+    $response->assertOk()
+        ->assertJsonPath('response.shouldEndSession', true);
+
+    expect(removeSpeechText($response))->toBe('Removi pão da lista. Arroz e leite não estavam na lista.');
+
+    expect($bread->refresh()->trashed())->toBeTrue();
+    Event::assertDispatchedTimes(ListItemMutated::class, 1);
 });
 
 it('treats an item present only in the trash as not found without mutating', function () {
@@ -103,15 +173,14 @@ it('treats an item present only in the trash as not found without mutating', fun
     $deleted->delete();
     $deletedAt = $deleted->deleted_at;
 
-    $payload = AlexaRequestFactory::intentPayload('RemoverItemIntent', [
-        'item' => AlexaRequestFactory::slot('item', 'arroz'),
-    ]);
+    $payload = removeItemPayload('arroz');
 
     $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
 
-    $response->assertOk();
+    $response->assertOk()
+        ->assertJsonPath('response.shouldEndSession', true);
 
-    expect((string) $response->json('response.outputSpeech.ssml'))->toContain('não estava na lista');
+    expect(removeSpeechText($response))->toBe('Arroz não estava na lista.');
 
     $deleted->refresh();
 
@@ -128,9 +197,7 @@ it('does not remove an item owned by another user', function () {
 
     $otherItem = removeItemFor($other, 'ARROZ', 5);
 
-    $payload = AlexaRequestFactory::intentPayload('RemoverItemIntent', [
-        'item' => AlexaRequestFactory::slot('item', 'arroz'),
-    ]);
+    $payload = removeItemPayload('arroz');
 
     $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
 
@@ -140,7 +207,43 @@ it('does not remove an item owned by another user', function () {
 
     expect($otherItem->trashed())->toBeFalse()
         ->and($otherItem->quantity)->toBe(5)
-        ->and((string) $response->json('response.outputSpeech.ssml'))->toContain('não estava na lista');
+        ->and(removeSpeechText($response))->toBe('Arroz não estava na lista.');
+
+    Event::assertNotDispatched(ListItemMutated::class);
+});
+
+it('asks for the item again when the required item slot is missing', function () {
+    $owner = User::factory()->create();
+    Passport::actingAs($owner, ['lista:read', 'lista:write']);
+
+    $payload = AlexaRequestFactory::intentPayload('RemoverItemIntent', []);
+
+    $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
+
+    $response->assertOk()
+        ->assertJsonPath('response.shouldEndSession', false)
+        ->assertJsonStructure(['response' => ['reprompt' => ['outputSpeech' => ['ssml']]]]);
+
+    expect((string) $response->json('response.outputSpeech.ssml'))->toContain('Qual item')
+        ->and(Item::whereUserId($owner->id)->count())->toBe(0);
+
+    Event::assertNotDispatched(ListItemMutated::class);
+});
+
+it('treats a separators-only slot as missing without mutations', function () {
+    $owner = User::factory()->create();
+    Passport::actingAs($owner, ['lista:read', 'lista:write']);
+
+    $payload = removeItemPayload(', , e');
+
+    $response = $this->postJson('/api/alexa', $payload, AlexaRequestFactory::headers($payload));
+
+    $response->assertOk()
+        ->assertJsonPath('response.shouldEndSession', false)
+        ->assertJsonStructure(['response' => ['reprompt' => ['outputSpeech' => ['ssml']]]]);
+
+    expect((string) $response->json('response.outputSpeech.ssml'))->toContain('Qual item')
+        ->and(Item::whereUserId($owner->id)->count())->toBe(0);
 
     Event::assertNotDispatched(ListItemMutated::class);
 });
